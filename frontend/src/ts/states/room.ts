@@ -19,6 +19,7 @@ export type RoomClientState = {
   uid: string | null;
   serverClockOffset: number;
   room: RoomSnapshot | null;
+  configResetNotice: boolean;
   errorCode: RoomWsErrorCode | null;
   errorMessage: string | null;
 };
@@ -28,6 +29,7 @@ const initialState: RoomClientState = {
   uid: null,
   serverClockOffset: 0,
   room: null,
+  configResetNotice: false,
   errorCode: null,
   errorMessage: null,
 };
@@ -46,9 +48,14 @@ export function resetRoomState(): void {
     uid: null,
     serverClockOffset: 0,
     room: null,
+    configResetNotice: false,
     errorCode: null,
     errorMessage: null,
   });
+}
+
+export function clearConfigResetNotice(): void {
+  setRoomState("configResetNotice", false);
 }
 
 export function setRoomConnectionStatus(status: RoomConnectionStatus): void {
@@ -98,6 +105,7 @@ export function handleRoomServerMessage(msg: ServerRoomWsMessage): void {
       setRoomState({
         connectionStatus: "connected",
         room: msg.snapshot,
+        configResetNotice: false,
         errorCode: null,
         errorMessage: null,
       });
@@ -131,6 +139,44 @@ export function handleRoomServerMessage(msg: ServerRoomWsMessage): void {
     case "host-changed":
       if (roomState.room === null) return;
       setRoomState("room", "hostUid", msg.hostUid);
+      return;
+
+    case "config-updated":
+      if (roomState.room === null) return;
+      setRoomState({
+        configResetNotice:
+          msg.resetReady && roomState.room.participants.some((p) => p.ready),
+        room: {
+          ...roomState.room,
+          config: msg.config,
+          participants: msg.resetReady
+            ? roomState.room.participants.map((p) => ({
+                ...p,
+                ready: false,
+                status: "joined",
+              }))
+            : roomState.room.participants,
+        },
+      });
+      return;
+
+    case "participant-ready":
+      if (roomState.room === null) return;
+      setRoomState({
+        ...(msg.uid === roomState.uid ? { configResetNotice: false } : {}),
+        room: {
+          ...roomState.room,
+          participants: roomState.room.participants.map((p) =>
+            p.uid === msg.uid
+              ? {
+                  ...p,
+                  ready: msg.ready,
+                  status: msg.ready ? "ready" : "joined",
+                }
+              : p,
+          ),
+        },
+      });
       return;
 
     case "error": {

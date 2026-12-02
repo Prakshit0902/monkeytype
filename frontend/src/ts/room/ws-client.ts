@@ -3,7 +3,9 @@ import {
   ClientRoomWsMessage,
   ServerRoomWsMessageSchema,
 } from "@monkeytype/contracts/room-ws";
+import { RoomConfig } from "@monkeytype/schemas/rooms";
 import { getAuthToken } from "../auth/actions";
+import { showErrorNotification } from "../states/notifications";
 import {
   handleRoomServerMessage,
   handleRoomSocketClosed,
@@ -41,6 +43,14 @@ export function sendRoomWsMessage(msg: ClientRoomWsMessage): boolean {
   }
   activeSocket.send(JSON.stringify(msg));
   return true;
+}
+
+export function sendUpdateConfig(config: RoomConfig): boolean {
+  return sendRoomWsMessage({ type: "update-config", config });
+}
+
+export function sendSetReady(ready: boolean): boolean {
+  return sendRoomWsMessage({ type: "set-ready", ready });
 }
 
 function closeCurrentSocket(code = 1000, reason = "Closing"): void {
@@ -128,9 +138,13 @@ export function connectToRoom(roomId: string): void {
     const msg = parsed.data;
     handleRoomServerMessage(msg);
 
-    if (msg.type === "error" && isFatalRoomError(msg.code)) {
-      intentionalClose = true;
-      closeCurrentSocket(1000, msg.code);
+    if (msg.type === "error") {
+      if (isFatalRoomError(msg.code)) {
+        intentionalClose = true;
+        closeCurrentSocket(1000, msg.code);
+      } else {
+        showErrorNotification(msg.message);
+      }
       return;
     }
 
