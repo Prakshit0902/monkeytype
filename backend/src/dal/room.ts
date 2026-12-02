@@ -13,9 +13,14 @@ import {
   RoomTypeSchema,
 } from "@monkeytype/schemas/rooms";
 import { parseWithSchema as parseJsonWithSchema } from "@monkeytype/util/json";
+import {
+  Configuration,
+  ValidModeRule,
+} from "@monkeytype/schemas/configuration";
 import * as RedisClient from "../init/redis";
 import type { RedisConnectionWithCustomMethods } from "../init/redis";
 import MonkeyError from "../utils/error";
+import { matchesAPattern } from "../utils/misc";
 
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const ROOM_CODE_LENGTH = 8;
@@ -422,4 +427,133 @@ export async function leaveRoom(options: {
       newHostRaw !== undefined && newHostRaw !== "" ? newHostRaw : null,
     remaining: remainingRaw ?? 0,
   };
+}
+
+export function isValidRoomMode(
+  config: RoomConfig,
+  validModeRules: ValidModeRule[],
+): boolean {
+  return validModeRules.some((rule) => {
+    try {
+      return (
+        matchesAPattern(config.language, rule.language) &&
+        matchesAPattern(config.mode, rule.mode) &&
+        matchesAPattern(config.mode2, rule.mode2)
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function validateRoomConfigForServer(
+  config: RoomConfig,
+  roomsConfig: Configuration["rooms"],
+): string | null {
+  if (config.maxPlayers > roomsConfig.maxPlayersPerRoom) {
+    return `maxPlayers cannot exceed ${roomsConfig.maxPlayersPerRoom}`;
+  }
+
+  if (
+    roomsConfig.validModeRules.length > 0 &&
+    !isValidRoomMode(config, roomsConfig.validModeRules)
+  ) {
+    return "Room configuration is not allowed by server rules";
+  }
+
+  return null;
+}
+
+export type UpdateRoomConfigResult =
+  | { ok: true }
+  | {
+      ok: false;
+      code:
+        | "ROOM_NOT_FOUND"
+        | "INVALID_STATE"
+        | "NOT_HOST"
+        | "INVALID_CONFIG"
+        | "FORBIDDEN";
+    };
+
+export async function updateRoomConfig(options: {
+  roomId: string;
+  uid: string;
+  config: RoomConfig;
+  activeRoomTtlSeconds: number;
+}): Promise<UpdateRoomConfigResult> {
+  const connection = requireRedis();
+  const { roomId, uid, config, activeRoomTtlSeconds } = options;
+
+  const [ok, reason] = await connection.roomUpdateConfig(
+    3,
+    roomMetaKey(roomId),
+    roomParticipantsKey(roomId),
+    roomOrderKey(roomId),
+    uid,
+    JSON.stringify(config),
+    String(Date.now()),
+    String(activeRoomTtlSeconds),
+  );
+
+  if (ok === 1) {
+    return { ok: true };
+  }
+
+  if (
+    reason === "ROOM_NOT_FOUND" ||
+    reason === "INVALID_STATE" ||
+    reason === "NOT_HOST" ||
+    reason === "INVALID_CONFIG"
+  ) {
+    return { ok: false, code: reason };
+  }
+
+  if (reason === "NOT_IN_ROOM") {
+    return { ok: false, code: "FORBIDDEN" };
+  }
+
+  throw new MonkeyError(500, `Failed to update room config: ${reason}`);
+}
+
+export type SetParticipantReadyResult =
+  | { ok: true; ready: boolean }
+  | {
+      ok: false;
+      code: "ROOM_NOT_FOUND" | "INVALID_STATE" | "FORBIDDEN";
+    };
+
+export async function setParticipantReady(options: {
+  roomId: string;
+  uid: string;
+  ready: boolean;
+  activeRoomTtlSeconds: number;
+}): Promise<SetParticipantReadyResult> {
+  const connection = requireRedis();
+  const { roomId, uid, ready, activeRoomTtlSeconds } = options;
+
+  const [ok, reason, readyNum] = await connection.roomSetReady(
+    3,
+    roomMetaKey(roomId),
+    roomParticipantsKey(roomId),
+    roomOrderKey(roomId),
+    uid,
+    ready ? "1" : "0",
+    String(Date.now()),
+    String(activeRoomTtlSeconds),
+  );
+
+  if (ok === 1) {
+    return { ok: true, ready: readyNum === 1 };
+  }
+
+  if (reason === "ROOM_NOT_FOUND" || reason === "INVALID_STATE") {
+    return { ok: false, code: reason };
+  }
+
+  if (reason === "NOT_IN_ROOM") {
+    return { ok: false, code: "FORBIDDEN" };
+  }
+
+  throw new MonkeyError(500, `Failed to update ready state: ${reason}`);
 }

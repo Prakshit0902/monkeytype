@@ -89,6 +89,26 @@ export type RedisConnectionWithCustomMethods = Redis & {
     emptyRoomTtlSeconds: string,
     activeRoomTtlSeconds: string,
   ) => Promise<[number, string, number, string, number]>;
+  roomUpdateConfig: (
+    keyCount: number,
+    metaKey: string,
+    participantsKey: string,
+    orderKey: string,
+    uid: string,
+    configJson: string,
+    nowMs: string,
+    activeRoomTtlSeconds: string,
+  ) => Promise<[number, string]>;
+  roomSetReady: (
+    keyCount: number,
+    metaKey: string,
+    participantsKey: string,
+    orderKey: string,
+    uid: string,
+    ready: string,
+    nowMs: string,
+    activeRoomTtlSeconds: string,
+  ) => Promise<[number, string, number]>;
 };
 
 let connection: IORedis.Redis;

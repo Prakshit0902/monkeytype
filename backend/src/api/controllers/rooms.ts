@@ -1,5 +1,3 @@
-import { ValidModeRule } from "@monkeytype/schemas/configuration";
-import { RoomConfig } from "@monkeytype/schemas/rooms";
 import {
   CreateRoomRequest,
   CreateRoomResponse,
@@ -9,26 +7,8 @@ import {
 import * as RoomDal from "../../dal/room";
 import * as UserDal from "../../dal/user";
 import MonkeyError from "../../utils/error";
-import { matchesAPattern } from "../../utils/misc";
 import { MonkeyResponse } from "../../utils/monkey-response";
 import { MonkeyRequest } from "../types";
-
-function isValidRoomMode(
-  config: RoomConfig,
-  validModeRules: ValidModeRule[],
-): boolean {
-  return validModeRules.some((rule) => {
-    try {
-      return (
-        matchesAPattern(config.language, rule.language) &&
-        matchesAPattern(config.mode, rule.mode) &&
-        matchesAPattern(config.mode2, rule.mode2)
-      );
-    } catch {
-      return false;
-    }
-  });
-}
 
 export async function createRoom(
   req: MonkeyRequest<undefined, CreateRoomRequest>,
@@ -42,21 +22,9 @@ export async function createRoom(
     throw new MonkeyError(403, "Banned users cannot create rooms");
   }
 
-  if (config.maxPlayers > roomsConfig.maxPlayersPerRoom) {
-    throw new MonkeyError(
-      422,
-      `maxPlayers cannot exceed ${roomsConfig.maxPlayersPerRoom}`,
-    );
-  }
-
-  if (
-    roomsConfig.validModeRules.length > 0 &&
-    !isValidRoomMode(config, roomsConfig.validModeRules)
-  ) {
-    throw new MonkeyError(
-      422,
-      "Room configuration is not allowed by server rules",
-    );
+  const ruleError = RoomDal.validateRoomConfigForServer(config, roomsConfig);
+  if (ruleError !== null) {
+    throw new MonkeyError(422, ruleError);
   }
 
   const created = await RoomDal.createRoom({
