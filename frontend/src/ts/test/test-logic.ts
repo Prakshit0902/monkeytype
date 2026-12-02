@@ -76,6 +76,7 @@ import * as Engine from "./engine/commands";
 import type { ResultDataCheck, ResultData } from "./engine/result-data";
 import {
   TEST_SETTINGS_KEYS,
+  getRoomTestSettingsOverrides,
   getTestSettings,
   takeTestSettings,
 } from "./engine/test-settings";
@@ -122,6 +123,11 @@ import { getLiveCachedAccuracy } from "./engine/events/live-cache";
 import { resetModifierState } from "../states/modifiers";
 import { nthElementFromArray } from "../utils/arrays";
 import { appendRenderedWord } from "../states/words-render";
+import {
+  emitRoomResult,
+  getActiveRoomRng,
+  isRoomRaceActive,
+} from "../room/room-test-adapter";
 
 let slowTimerNotificationIds: number[] = [];
 
@@ -226,6 +232,10 @@ let requesting = false;
 export async function restartTest(
   options = {} as RestartRequestOptions,
 ): Promise<void> {
+  if (isRoomRaceActive()) {
+    options.event?.preventDefault();
+    return;
+  }
   // not on the test page - TestPage restarts on mount
   if (!untrack(isTestPageMounted)) return;
   if (requesting) return;
@@ -235,6 +245,29 @@ export async function restartTest(
   } finally {
     requesting = false;
   }
+}
+
+/**
+ * Starts or initializes a room round inside the typing engine while
+ * `isRoomRaceActive()` keeps manual restarts blocked.
+ */
+export async function startRoomRaceTest(): Promise<void> {
+  if (!untrack(isTestPageMounted)) return;
+  if (requesting) return;
+  let restartPromise: Promise<void>;
+  requesting = true;
+  try {
+    resetTestState();
+    restartPromise = prepareRestart(
+      Engine.requestRestart({
+        withSameWordset: false,
+        noAnim: true,
+      }),
+    );
+  } finally {
+    requesting = false;
+  }
+  await restartPromise;
 }
 
 function requestRestart(options: RestartRequestOptions): void {
@@ -304,11 +337,14 @@ function requestRestart(options: RestartRequestOptions): void {
       withSameWordset = true;
     }
 
-    recordIncompleteTest();
+    if (getRoomTestSettingsOverrides() === null) {
+      recordIncompleteTest();
+    }
   }
 
   const currentQuote = getCurrentQuote();
   if (
+    getRoomTestSettingsOverrides() === null &&
     getTestSettings().mode === "quote" &&
     currentQuote !== null &&
     getTestSettings().language.startsWith(currentQuote.language) &&
@@ -319,6 +355,7 @@ function requestRestart(options: RestartRequestOptions): void {
   }
 
   if (
+    getRoomTestSettingsOverrides() === null &&
     PractiseWords.before.mode !== null &&
     !withSameWordset &&
     !(options.practiseMissed ?? false)
@@ -361,8 +398,10 @@ function requestRestart(options: RestartRequestOptions): void {
 async function prepareRestart(token: number): Promise<void> {
   testReinitCount = 0;
 
-  await Funbox.rememberSettings();
-  if (!Engine.isCurrentRestart(token)) return;
+  if (getRoomTestSettingsOverrides() === null) {
+    await Funbox.rememberSettings();
+    if (!Engine.isCurrentRestart(token)) return;
+  }
 
   const initResult = await init(token);
   if (initResult === "superseded") return;
@@ -370,8 +409,10 @@ async function prepareRestart(token: number): Promise<void> {
   if (initResult === "ok") {
     await PaceCaret.init();
     if (!Engine.isCurrentRestart(token)) return;
-    for (const fb of getActiveFunboxesWithFunction("restart")) {
-      fb.functions.restart();
+    if (getRoomTestSettingsOverrides() === null) {
+      for (const fb of getActiveFunboxesWithFunction("restart")) {
+        fb.functions.restart();
+      }
     }
   }
 
@@ -422,9 +463,13 @@ async function init(token: number): Promise<"ok" | "failed" | "superseded"> {
 
   TestWords.resetWords();
 
+  const roomOverrides = getRoomTestSettingsOverrides();
+  const effectiveLanguage = roomOverrides?.language ?? getConfig.language;
+  const effectiveMode = roomOverrides?.mode ?? getConfig.mode;
+
   showLoaderBar();
   const { data: language, error } = await tryCatch(
-    JSONData.getLanguage(getConfig.language),
+    JSONData.getLanguage(effectiveLanguage),
   );
   hideLoaderBar();
   if (!Engine.isCurrentRestart(token)) return "superseded";
@@ -433,85 +478,92 @@ async function init(token: number): Promise<"ok" | "failed" | "superseded"> {
     showErrorNotification("Failed to load language", { error });
   }
 
-  if (!language || language.name !== getConfig.language) {
+  if (!language || language.name !== effectiveLanguage) {
     return await init(token);
   }
 
-  // the page may have unmounted while loading the language
-  if (untrack(isTestPageMounted)) {
-    await Funbox.activate();
-    if (!Engine.isCurrentRestart(token)) return "superseded";
-  }
-
-  if (getConfig.mode === "quote") {
-    if (getConfig.quoteLength.includes(-3) && !isAuthenticated()) {
-      setQuoteLengthAll();
-    }
-  }
-
-  const allowLazyMode = !language.noLazyMode || getConfig.mode === "custom";
-
-  // polyglot mode, check to enable lazy mode if any support it
-  if (getActiveFunboxNames().includes("polyglot")) {
-    const polyglotLanguages = getConfig.customPolyglot;
-    const languagePromises = polyglotLanguages.map(async (langName) => {
-      const { data: lang, error } = await tryCatch(
-        JSONData.getLanguage(langName),
-      );
-      if (error) {
-        showErrorNotification(`Failed to load language: ${langName}`, {
-          error,
-        });
-      }
-      return lang;
-    });
-
-    const anySupportsLazyMode = (await Promise.all(languagePromises))
-      .filter((lang) => lang !== null)
-      .some((lang) => !lang.noLazyMode);
-    if (!Engine.isCurrentRestart(token)) return "superseded";
-
-    if (getConfig.lazyMode && !anySupportsLazyMode) {
-      setRememberLazyMode(true);
-      if (!showedLazyModeNotification) {
-        showNoticeNotification(
-          "None of the selected polyglot languages support lazy mode.",
-          {
-            important: true,
-          },
-        );
-        showedLazyModeNotification = true;
-      }
-      setConfig("lazyMode", false);
-    } else if (getRememberLazyMode() && anySupportsLazyMode) {
-      setConfig("lazyMode", true);
-      setRememberLazyMode(false);
-      showedLazyModeNotification = false;
+  if (roomOverrides !== null) {
+    if (untrack(isTestPageMounted)) {
+      await Funbox.clear();
+      if (!Engine.isCurrentRestart(token)) return "superseded";
     }
   } else {
-    // normal mode
-    if (getConfig.lazyMode && !allowLazyMode) {
-      setRememberLazyMode(true);
-      if (!showedLazyModeNotification) {
-        showNoticeNotification("This language does not support lazy mode.", {
-          important: true,
-        });
-        showedLazyModeNotification = true;
-      }
-      setConfig("lazyMode", false);
-    } else if (getRememberLazyMode() && allowLazyMode) {
-      setConfig("lazyMode", true);
-      setRememberLazyMode(false);
-      showedLazyModeNotification = false;
+    // the page may have unmounted while loading the language
+    if (untrack(isTestPageMounted)) {
+      await Funbox.activate();
+      if (!Engine.isCurrentRestart(token)) return "superseded";
     }
-  }
 
-  if (!getConfig.lazyMode && !language.noLazyMode) {
-    setRememberLazyMode(false);
-  }
+    if (getConfig.mode === "quote") {
+      if (getConfig.quoteLength.includes(-3) && !isAuthenticated()) {
+        setQuoteLengthAll();
+      }
+    }
 
-  if (getConfig.mode === "custom") {
-    console.debug("Custom text", CustomText.getData());
+    const allowLazyMode = !language.noLazyMode || getConfig.mode === "custom";
+
+    // polyglot mode, check to enable lazy mode if any support it
+    if (getActiveFunboxNames().includes("polyglot")) {
+      const polyglotLanguages = getConfig.customPolyglot;
+      const languagePromises = polyglotLanguages.map(async (langName) => {
+        const { data: lang, error } = await tryCatch(
+          JSONData.getLanguage(langName),
+        );
+        if (error) {
+          showErrorNotification(`Failed to load language: ${langName}`, {
+            error,
+          });
+        }
+        return lang;
+      });
+
+      const anySupportsLazyMode = (await Promise.all(languagePromises))
+        .filter((lang) => lang !== null)
+        .some((lang) => !lang.noLazyMode);
+      if (!Engine.isCurrentRestart(token)) return "superseded";
+
+      if (getConfig.lazyMode && !anySupportsLazyMode) {
+        setRememberLazyMode(true);
+        if (!showedLazyModeNotification) {
+          showNoticeNotification(
+            "None of the selected polyglot languages support lazy mode.",
+            {
+              important: true,
+            },
+          );
+          showedLazyModeNotification = true;
+        }
+        setConfig("lazyMode", false);
+      } else if (getRememberLazyMode() && anySupportsLazyMode) {
+        setConfig("lazyMode", true);
+        setRememberLazyMode(false);
+        showedLazyModeNotification = false;
+      }
+    } else {
+      // normal mode
+      if (getConfig.lazyMode && !allowLazyMode) {
+        setRememberLazyMode(true);
+        if (!showedLazyModeNotification) {
+          showNoticeNotification("This language does not support lazy mode.", {
+            important: true,
+          });
+          showedLazyModeNotification = true;
+        }
+        setConfig("lazyMode", false);
+      } else if (getRememberLazyMode() && allowLazyMode) {
+        setConfig("lazyMode", true);
+        setRememberLazyMode(false);
+        showedLazyModeNotification = false;
+      }
+    }
+
+    if (!getConfig.lazyMode && !language.noLazyMode) {
+      setRememberLazyMode(false);
+    }
+
+    if (getConfig.mode === "custom") {
+      console.debug("Custom text", CustomText.getData());
+    }
   }
 
   console.log("Inializing test", {
@@ -520,18 +572,30 @@ async function init(token: number): Promise<"ok" | "failed" | "superseded"> {
       words: `${language.words.length} words`,
     },
     customText: {
-      ...CustomText.getData(),
-      text: `${CustomText.getText().length} words`,
+      ...(roomOverrides?.customText ?? CustomText.getData()),
+      text: `${(roomOverrides?.customText?.text ?? CustomText.getText()).length} words`,
     },
-    mode: getConfig.mode,
-    mode2: Misc.getMode2(getConfig, null),
-    funbox: getConfig.funbox,
+    mode: effectiveMode,
+    mode2: roomOverrides
+      ? String(
+          roomOverrides.mode === "words"
+            ? roomOverrides.words
+            : roomOverrides.mode === "time"
+              ? roomOverrides.time
+              : roomOverrides.mode === "quote"
+                ? roomOverrides.selectedQuoteId
+                : "custom",
+        )
+      : Misc.getMode2(getConfig, null),
+    funbox: roomOverrides ? [] : getConfig.funbox,
     currentQuote: getCurrentQuote(),
   });
 
   // words resolve their direction from these as they're pushed
   setIsLanguageRightToLeft(language.rightToLeft ?? false);
-  setIsDirectionReversed(isFunboxActiveWithProperty("reverseDirection"));
+  setIsDirectionReversed(
+    roomOverrides === null && isFunboxActiveWithProperty("reverseDirection"),
+  );
 
   // the lazy mode fixes above are settings changes: they supersede this
   // generation, and the restart they requested generates instead
@@ -540,9 +604,12 @@ async function init(token: number): Promise<"ok" | "failed" | "superseded"> {
   // the words are generated from the settings as they are now: a settings
   // change from here on supersedes this generation
   takeTestSettings(CustomText.getData());
-  const { withSameWordset } = getRestartOptions();
+  const { withSameWordset } =
+    roomOverrides !== null ? { withSameWordset: false } : getRestartOptions();
   setIsRepeated(withSameWordset);
-  setIsPaceRepeat(getConfig.repeatedPace && withSameWordset);
+  setIsPaceRepeat(
+    roomOverrides === null && getConfig.repeatedPace && withSameWordset,
+  );
 
   let wordsHaveTab = false;
   let wordsHaveNewline = false;
@@ -552,8 +619,10 @@ async function init(token: number): Promise<"ok" | "failed" | "superseded"> {
   let generatedWords: string[] = [];
   let generatedSectionIndexes: number[] = [];
   try {
-    const gen = await WordsGenerator.generateWords(language, () =>
-      Engine.isCurrentRestart(token),
+    const gen = await WordsGenerator.generateWords(
+      language,
+      () => Engine.isCurrentRestart(token),
+      getActiveRoomRng(),
     );
     if (!Engine.isCurrentRestart(token)) return "superseded";
     generatedWords = gen.words;
@@ -698,6 +767,8 @@ export async function addWord(): Promise<void> {
       bound,
       TestWords.words.get(TestWords.words.length - 1)?.text ?? "",
       TestWords.words.get(TestWords.words.length - 2)?.text,
+      undefined,
+      getActiveRoomRng(),
     );
 
     const newWord = TestWords.pushWord(
@@ -785,101 +856,110 @@ function onResult({
   const invalid = check !== "ok" && check !== "failed";
 
   const completedEvent = structuredClone(ce) as CompletedEvent;
+  const inRoomRace = isRoomRaceActive();
 
-  if (isRepeated() || difficultyFailed) {
-    if (getConfig.resultSaving) {
-      pushIncompleteTest({
-        acc: completedEvent.acc,
-        seconds: getIncompleteTestSeconds(eventLog),
-      });
-    }
-  }
-
-  const customTextName = getCustomTextIndicator()?.name ?? "";
-  const isLong = getCustomTextIndicator()?.isLong === true;
-  if (getTestSettings().mode === "custom" && customTextName !== "" && isLong) {
-    // Let's update the custom text progress
-    if (
-      bailedOut ||
-      getInputHistory(eventLog).length < TestWords.words.length
-    ) {
-      // They bailed out
-
-      const history = getInputHistory(eventLog);
-      let historyLength = history?.length;
-      const wordIndex = historyLength - 1;
-
-      const lastWordInputLength = history[wordIndex]?.length ?? 0;
-
-      // compare against display.length (not textWithCommit.length): the input
-      // history holds the typed letters, not the committing space separator, so
-      // a space word is "complete" at text.length. display includes a newline
-      // commit, which is a required typed char.
-      if (
-        lastWordInputLength <
-        (TestWords.words.get(wordIndex)?.display.length ?? 0)
-      ) {
-        historyLength--;
-      }
-
-      const newProgress =
-        CustomText.getCustomTextLongProgress(customTextName) + historyLength;
-      CustomText.setCustomTextLongProgress(customTextName, newProgress);
-      showSuccessNotification("Long custom text progress saved", {
-        durationMs: 5000,
-        important: true,
-      });
-
-      let newText = CustomText.getCustomText(customTextName, true);
-      newText = newText.slice(newProgress);
-      CustomText.setText(newText);
-    } else {
-      // They finished the test
-      CustomText.setCustomTextLongProgress(customTextName, 0);
-      const text = CustomText.getCustomText(customTextName, true);
-      CustomText.setText(text);
-      showSuccessNotification("Long custom text completed", {
-        durationMs: 5000,
-        important: true,
-      });
-    }
-  }
-
-  TodayTracker.addSeconds(
-    completedEvent.testDuration - completedEvent.afkDuration,
-  );
-
-  const uid = getUserId();
-  if (uid !== null) {
-    // logged in
-    if (dontSave) {
-      void logAnalyticsEvent("testCompletedInvalid");
-    } else {
-      resetIncompleteTests();
-
-      if (!completedEvent.bailedOut) {
-        const challenge = ChallengeContoller.verify(completedEvent);
-        if (challenge !== null) completedEvent.challenge = challenge;
-      }
-
-      completedEvent.uid = uid;
-
-      Engine.save(async (isRetrying) => {
-        const outcome = await saveResult(completedEvent, isRetrying);
-        if (outcome.saved && !isRetrying) {
-          void logAnalyticsEvent("testCompleted");
-        }
-        return outcome;
-      });
-    }
+  if (inRoomRace) {
+    emitRoomResult(completedEvent);
   } else {
-    // logged out
-    void logAnalyticsEvent("testCompletedNoLogin");
-    if (!dontSave) {
-      // if its valid save it for later
-      setLastSignedOutResult(completedEvent);
+    if (isRepeated() || difficultyFailed) {
+      if (getConfig.resultSaving) {
+        pushIncompleteTest({
+          acc: completedEvent.acc,
+          seconds: getIncompleteTestSeconds(eventLog),
+        });
+      }
     }
-    dontSave = true;
+
+    const customTextName = getCustomTextIndicator()?.name ?? "";
+    const isLong = getCustomTextIndicator()?.isLong === true;
+    if (
+      getTestSettings().mode === "custom" &&
+      customTextName !== "" &&
+      isLong
+    ) {
+      // Let's update the custom text progress
+      if (
+        bailedOut ||
+        getInputHistory(eventLog).length < TestWords.words.length
+      ) {
+        // They bailed out
+
+        const history = getInputHistory(eventLog);
+        let historyLength = history?.length;
+        const wordIndex = historyLength - 1;
+
+        const lastWordInputLength = history[wordIndex]?.length ?? 0;
+
+        // compare against display.length (not textWithCommit.length): the input
+        // history holds the typed letters, not the committing space separator, so
+        // a space word is "complete" at text.length. display includes a newline
+        // commit, which is a required typed char.
+        if (
+          lastWordInputLength <
+          (TestWords.words.get(wordIndex)?.display.length ?? 0)
+        ) {
+          historyLength--;
+        }
+
+        const newProgress =
+          CustomText.getCustomTextLongProgress(customTextName) + historyLength;
+        CustomText.setCustomTextLongProgress(customTextName, newProgress);
+        showSuccessNotification("Long custom text progress saved", {
+          durationMs: 5000,
+          important: true,
+        });
+
+        let newText = CustomText.getCustomText(customTextName, true);
+        newText = newText.slice(newProgress);
+        CustomText.setText(newText);
+      } else {
+        // They finished the test
+        CustomText.setCustomTextLongProgress(customTextName, 0);
+        const text = CustomText.getCustomText(customTextName, true);
+        CustomText.setText(text);
+        showSuccessNotification("Long custom text completed", {
+          durationMs: 5000,
+          important: true,
+        });
+      }
+    }
+
+    TodayTracker.addSeconds(
+      completedEvent.testDuration - completedEvent.afkDuration,
+    );
+
+    const uid = getUserId();
+    if (uid !== null) {
+      // logged in
+      if (dontSave) {
+        void logAnalyticsEvent("testCompletedInvalid");
+      } else {
+        resetIncompleteTests();
+
+        if (!completedEvent.bailedOut) {
+          const challenge = ChallengeContoller.verify(completedEvent);
+          if (challenge !== null) completedEvent.challenge = challenge;
+        }
+
+        completedEvent.uid = uid;
+
+        Engine.save(async (isRetrying) => {
+          const outcome = await saveResult(completedEvent, isRetrying);
+          if (outcome.saved && !isRetrying) {
+            void logAnalyticsEvent("testCompleted");
+          }
+          return outcome;
+        });
+      }
+    } else {
+      // logged out
+      void logAnalyticsEvent("testCompletedNoLogin");
+      if (!dontSave) {
+        // if its valid save it for later
+        setLastSignedOutResult(completedEvent);
+      }
+      dontSave = true;
+    }
   }
 
   const details: ResultDetails = {
@@ -894,14 +974,23 @@ function onResult({
     quote: getTestSettings().mode === "quote" ? getCurrentQuote() : null,
   };
 
-  const pbEligibility = getPbEligibility(completedEvent, dontSave);
-  updateCrown(completedEvent, pbEligibility);
-  setResultState({
-    details,
-    tags: getResultTags(completedEvent, pbEligibility),
-    resultId: "",
-    dailyLeaderboardRank: undefined,
-  });
+  if (inRoomRace) {
+    setResultState({
+      details,
+      tags: [],
+      resultId: "",
+      dailyLeaderboardRank: undefined,
+    });
+  } else {
+    const pbEligibility = getPbEligibility(completedEvent, dontSave);
+    updateCrown(completedEvent, pbEligibility);
+    setResultState({
+      details,
+      tags: getResultTags(completedEvent, pbEligibility),
+      resultId: "",
+      dailyLeaderboardRank: undefined,
+    });
+  }
 
   if (getGlarsesMode()) {
     console.log(
@@ -910,6 +999,7 @@ function onResult({
   }
 
   if (
+    !inRoomRace &&
     completedEvent.wpm === 0 &&
     !difficultyFailed &&
     completedEvent.testDuration >= 5 &&
@@ -1104,6 +1194,7 @@ const debouncedZipfCheck = debounce(250, async () => {
 });
 
 export function onRestartButtonClick(): void {
+  if (isRoomRaceActive()) return;
   if (isResultPending()) return;
   if (
     isTestActive() &&
@@ -1119,6 +1210,7 @@ export function onRestartButtonClick(): void {
 }
 
 export function repeatTest(): void {
+  if (isRoomRaceActive()) return;
   if (getTestSettings().mode === "zen") {
     showNoticeNotification("Repeat test disabled in zen mode");
     return;
@@ -1127,6 +1219,10 @@ export function repeatTest(): void {
     withSameWordset: true,
   });
 }
+
+export const __testing = {
+  onResult,
+};
 
 // ===============================
 
@@ -1177,7 +1273,12 @@ createRoot(() => {
       [() => getConfig.language, () => JSON.stringify(getConfig.funbox)],
       () => {
         if (!untrack(isTestPageMounted)) return;
-        if (getConfig.funbox.includes("zipf")) debouncedZipfCheck();
+        if (
+          getRoomTestSettingsOverrides() === null &&
+          getConfig.funbox.includes("zipf")
+        ) {
+          debouncedZipfCheck();
+        }
       },
       { defer: true },
     ),
