@@ -3,6 +3,7 @@ import { Hotkey } from "@tanstack/solid-hotkeys";
 import { createEffect, createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
 import { getConfig } from "../config/store";
+import { getActiveFunboxNames } from "../test/funbox/active";
 import { isLongTest } from "../test/engine/test-settings";
 import { wordsHaveNewline, wordsHaveTab } from "../test/engine/state";
 import { getRoutePage } from "./router";
@@ -43,7 +44,7 @@ function updateHotkeys(): Hotkeys {
       quickRestartHotkeyMap[getConfig.quickRestart],
       isOnTestPage &&
         ((wordsHaveTab() && quickRestartIsTab) ||
-          ((wordsHaveNewline() || getConfig.funbox.includes("58008")) &&
+          ((wordsHaveNewline() || getActiveFunboxNames().includes("58008")) &&
             quickRestartIsEnter) ||
           isLongTest()),
     ),

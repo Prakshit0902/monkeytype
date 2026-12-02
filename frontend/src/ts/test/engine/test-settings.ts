@@ -1,4 +1,4 @@
-import { createMemo, createRoot } from "solid-js";
+import { createMemo, createRoot, createSignal } from "solid-js";
 import { createStore, reconcile, unwrap } from "solid-js/store";
 import { Config as ConfigType } from "@monkeytype/schemas/configs";
 import { CustomTextSettings } from "@monkeytype/schemas/results";
@@ -56,15 +56,53 @@ function copy<T>(value: T): T {
   return structuredClone(unwrap(value));
 }
 
+const defaultCustomText: CustomTextSettings = {
+  text: [],
+  mode: "repeat",
+  limit: { mode: "word", value: 0 },
+  pipeDelimiter: false,
+};
+
+let lastCustomText: CustomTextSettings = copy(defaultCustomText);
+
+const [roomTestSettingsOverrides, setRoomTestSettingsOverridesSignal] =
+  createSignal<Partial<TestSettings> | null>(null);
+
+/**
+ * Sets or clears transient room-locked overrides for TestSettings without
+ * mutating the user's personal Config store or persistence layer. Rebuilds the
+ * reactive testSettings store from a clean personal snapshot plus overrides so
+ * clearing or switching rounds never leaves stale room keys behind.
+ */
+export function setRoomTestSettingsOverrides(
+  overrides: Partial<TestSettings> | null,
+): void {
+  const cloned = overrides === null ? null : structuredClone(unwrap(overrides));
+  setRoomTestSettingsOverridesSignal(cloned);
+  setTestSettings(reconcile(snapshot(lastCustomText)));
+}
+
+export function getRoomTestSettingsOverrides(): Partial<TestSettings> | null {
+  return roomTestSettingsOverrides();
+}
+
 function snapshot(customText: CustomTextSettings): TestSettings {
   const config = Object.fromEntries(
     TEST_SETTINGS_KEYS.map((key) => [key, copy(getConfig[key])]),
   ) as Pick<ConfigType, TestSettingsKey>;
-  return {
+  const base: TestSettings = {
     ...config,
     customText: copy(customText),
     selectedQuoteId: getSelectedQuoteId(),
   };
+  const overrides = roomTestSettingsOverrides();
+  if (overrides !== null) {
+    return {
+      ...base,
+      ...copy(overrides),
+    };
+  }
+  return base;
 }
 
 // until the first restart takes them (every test starts with one)
@@ -72,12 +110,7 @@ const [testSettings, setTestSettings] = createStore<TestSettings>({
   ...(Object.fromEntries(
     TEST_SETTINGS_KEYS.map((key) => [key, copy(getConfig[key])]),
   ) as Pick<ConfigType, TestSettingsKey>),
-  customText: {
-    text: [],
-    mode: "repeat",
-    limit: { mode: "word", value: 0 },
-    pipeDelimiter: false,
-  },
+  customText: copy(defaultCustomText),
   selectedQuoteId: 1,
 });
 
@@ -106,7 +139,8 @@ export function getTestTimeLimit(): number | undefined {
  * from config and the custom text, right before the words are generated.
  */
 export function takeTestSettings(customText: CustomTextSettings): void {
-  setTestSettings(reconcile(snapshot(customText)));
+  lastCustomText = copy(customText);
+  setTestSettings(reconcile(snapshot(lastCustomText)));
 }
 
 /**
