@@ -17,7 +17,9 @@ import {
   RoomPreviewCache,
   RoomPreviewCacheSchema,
 } from "../../modals/RoomEntryModal";
+import { LobbyControls } from "./LobbyControls";
 import { LobbyRoster } from "./LobbyRoster";
+import { RoomConfigPanel } from "./RoomConfigPanel";
 
 function readPreviewFromKey(
   storageKey: string,
@@ -237,12 +239,20 @@ export function RoomPage(): JSXElement {
             }
           >
             {(room) => (
-              <LobbyRoster
-                participants={room().participants}
-                hostUid={room().hostUid}
-                currentUid={roomState.uid}
-                maxPlayers={room().config.maxPlayers}
-              />
+              <div class="grid gap-6">
+                <RoomConfigPanel
+                  room={room()}
+                  currentUid={roomState.uid}
+                  configResetNotice={roomState.configResetNotice}
+                />
+                <LobbyRoster
+                  participants={room().participants}
+                  hostUid={room().hostUid}
+                  currentUid={roomState.uid}
+                  maxPlayers={room().config.maxPlayers}
+                />
+                <LobbyControls room={room()} currentUid={roomState.uid} />
+              </div>
             )}
           </Show>
         }
