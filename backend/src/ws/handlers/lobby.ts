@@ -1,4 +1,12 @@
-import { ServerRoomWsMessage } from "@monkeytype/contracts/room-ws";
+import {
+  RoomWsErrorCode,
+  ServerRoomWsMessage,
+} from "@monkeytype/contracts/room-ws";
+import {
+  RoomConfig,
+  RoomConfigSchema,
+  RoomSnapshot,
+} from "@monkeytype/schemas/rooms";
 import * as RoomDal from "../../dal/room";
 import { getCachedConfiguration } from "../../init/configuration";
 import { publishRoomEvent, subscribeRoom } from "../pubsub";
@@ -225,4 +233,123 @@ export async function handleLeaveRoom(ctx: RoomSocketContext): Promise<void> {
 
 export async function handleDisconnect(ctx: RoomSocketContext): Promise<void> {
   await leaveCurrentRoom(ctx, "disconnected");
+}
+
+export function canStartRoom(snapshot: RoomSnapshot): boolean {
+  return (
+    snapshot.state === "idle" &&
+    snapshot.participants.length >= 2 &&
+    snapshot.participants.every((p) => p.ready)
+  );
+}
+
+const LOBBY_CONTROL_ERROR_MESSAGES: Partial<Record<RoomWsErrorCode, string>> = {
+  ROOM_NOT_FOUND: "Room not found or expired",
+  INVALID_STATE: "Action is only allowed while room is idle",
+  NOT_HOST: "Only the room host can update room settings",
+  INVALID_CONFIG:
+    "Invalid room configuration or maxPlayers is below current player count",
+  FORBIDDEN: "You are not a participant in this room",
+};
+
+export async function handleUpdateConfig(
+  ctx: RoomSocketContext,
+  rawConfig: RoomConfig,
+): Promise<void> {
+  if (ctx.closed) return;
+
+  if (ctx.uid === null || ctx.roomId === null) {
+    ctx.send({
+      type: "error",
+      code: ctx.uid === null ? "UNAUTHORIZED" : "INVALID_STATE",
+      message:
+        ctx.uid === null
+          ? "Socket is not authenticated"
+          : "You must join a room first",
+    });
+    return;
+  }
+
+  const parsed = RoomConfigSchema.safeParse(rawConfig);
+  if (!parsed.success) {
+    ctx.send({
+      type: "error",
+      code: "INVALID_CONFIG",
+      message: parsed.error.issues[0]?.message ?? "Invalid room configuration",
+    });
+    return;
+  }
+
+  const nextConfig = parsed.data;
+  const serverConfig = await getCachedConfiguration();
+  if (ctx.closed) return;
+
+  const ruleError = RoomDal.validateRoomConfigForServer(
+    nextConfig,
+    serverConfig.rooms,
+  );
+  if (ruleError !== null) {
+    ctx.send({
+      type: "error",
+      code: "INVALID_CONFIG",
+      message: ruleError,
+    });
+    return;
+  }
+
+  const result = await RoomDal.updateRoomConfig({
+    roomId: ctx.roomId,
+    uid: ctx.uid,
+    config: nextConfig,
+    activeRoomTtlSeconds: serverConfig.rooms.activeRoomTtlSeconds,
+  });
+
+  if (!result.ok && !ctx.closed) {
+    ctx.send({
+      type: "error",
+      code: result.code,
+      message:
+        LOBBY_CONTROL_ERROR_MESSAGES[result.code] ??
+        "Failed to update room configuration",
+    });
+  }
+}
+
+export async function handleSetReady(
+  ctx: RoomSocketContext,
+  ready: boolean,
+): Promise<void> {
+  if (ctx.closed) return;
+
+  if (ctx.uid === null || ctx.roomId === null) {
+    ctx.send({
+      type: "error",
+      code: ctx.uid === null ? "UNAUTHORIZED" : "INVALID_STATE",
+      message:
+        ctx.uid === null
+          ? "Socket is not authenticated"
+          : "You must join a room first",
+    });
+    return;
+  }
+
+  const serverConfig = await getCachedConfiguration();
+  if (ctx.closed) return;
+
+  const result = await RoomDal.setParticipantReady({
+    roomId: ctx.roomId,
+    uid: ctx.uid,
+    ready,
+    activeRoomTtlSeconds: serverConfig.rooms.activeRoomTtlSeconds,
+  });
+
+  if (!result.ok && !ctx.closed) {
+    ctx.send({
+      type: "error",
+      code: result.code,
+      message:
+        LOBBY_CONTROL_ERROR_MESSAGES[result.code] ??
+        "Failed to update ready state",
+    });
+  }
 }

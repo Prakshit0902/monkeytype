@@ -15,6 +15,8 @@ import {
   handleDisconnect,
   handleJoinRoom,
   handleLeaveRoom,
+  handleSetReady,
+  handleUpdateConfig,
 } from "./handlers/lobby";
 import { closePubSub } from "./pubsub";
 
@@ -141,6 +143,12 @@ async function dispatchAuthenticatedMessage(
       return;
     case "leave-room":
       await handleLeaveRoom(ctx);
+      return;
+    case "update-config":
+      await handleUpdateConfig(ctx, msg.config);
+      return;
+    case "set-ready":
+      await handleSetReady(ctx, msg.ready);
       return;
     default:
       ctx.send({
