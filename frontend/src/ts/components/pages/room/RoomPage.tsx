@@ -1,10 +1,14 @@
 import { useParams } from "@tanstack/solid-router";
-import { createMemo, JSXElement, Show } from "solid-js";
+import { createMemo, JSXElement, onCleanup, onMount, Show } from "solid-js";
 
+import { createEffectOn } from "../../../hooks/effects";
+import { connectToRoom, leaveRoomAndDisconnect } from "../../../room/ws-client";
+import { navigate } from "../../../router/navigate";
 import {
   showErrorNotification,
   showSuccessNotification,
 } from "../../../states/notifications";
+import { getRoomState } from "../../../states/room";
 import { Button } from "../../common/Button";
 import { Fa } from "../../common/Fa";
 import {
@@ -13,6 +17,7 @@ import {
   RoomPreviewCache,
   RoomPreviewCacheSchema,
 } from "../../modals/RoomEntryModal";
+import { LobbyRoster } from "./LobbyRoster";
 
 function readPreviewFromKey(
   storageKey: string,
@@ -53,10 +58,38 @@ function readRoomPreview(roomId: string): RoomPreviewCache | null {
 }
 
 export function RoomPage(): JSXElement {
-  const params = useParams({ from: "/userData/room/$roomId" });
-  const roomId = () => params().roomId;
-  const preview = createMemo(() => readRoomPreview(roomId()));
+  const params = useParams({ strict: false });
+  const roomId = () => params().roomId ?? "";
+  const preview = createMemo(() => {
+    const id = roomId();
+    return id !== "" ? readRoomPreview(id) : null;
+  });
+  const roomState = getRoomState();
   const inviteUrl = () => `${window.location.origin}/room/${roomId()}`;
+
+  const activeConfig = () => roomState.room?.config ?? preview()?.config;
+  const activeCode = () => roomState.room?.code ?? preview()?.code;
+
+  onMount(() => {
+    const id = roomId();
+    if (id !== "") {
+      connectToRoom(id);
+    }
+  });
+
+  createEffectOn(
+    roomId,
+    (id) => {
+      if (id !== "") {
+        connectToRoom(id);
+      }
+    },
+    { defer: true },
+  );
+
+  onCleanup(() => {
+    leaveRoomAndDisconnect();
+  });
 
   const copyText = (value: string, label: string): void => {
     void navigator.clipboard
@@ -71,6 +104,61 @@ export function RoomPage(): JSXElement {
       });
   };
 
+  const handleLeaveRoom = (): void => {
+    leaveRoomAndDisconnect();
+    void navigate({ to: "/" });
+  };
+
+  const errorBanner = (): { title: string; detail: string } | null => {
+    if (roomState.connectionStatus === "replaced") {
+      return {
+        title: "Session replaced",
+        detail:
+          roomState.errorMessage ??
+          "You opened this room in another tab or window.",
+      };
+    }
+
+    if (roomState.connectionStatus === "disconnected") {
+      return {
+        title: "Disconnected from room",
+        detail: "Your WebSocket connection closed unexpectedly.",
+      };
+    }
+
+    if (roomState.connectionStatus !== "error") {
+      return null;
+    }
+
+    switch (roomState.errorCode) {
+      case "ROOM_NOT_FOUND":
+        return {
+          title: "Room not found",
+          detail: "This room does not exist or has expired.",
+        };
+      case "ROOM_ALREADY_STARTED":
+        return {
+          title: "Race already in progress",
+          detail: "You cannot join a room after the race has started.",
+        };
+      case "ROOM_FULL":
+        return {
+          title: "Room is full",
+          detail: "This room has reached its maximum player capacity.",
+        };
+      case "ALREADY_IN_ANOTHER_ROOM":
+        return {
+          title: "Already in another room",
+          detail: "Leave your other active room before joining this one.",
+        };
+      default:
+        return {
+          title: "Unable to join room",
+          detail: roomState.errorMessage ?? "Connection failed.",
+        };
+    }
+  };
+
   return (
     <div class="content-grid grid gap-6">
       <div class="flex flex-wrap items-center justify-between gap-4 rounded-lg bg-sub-alt p-6">
@@ -83,7 +171,7 @@ export function RoomPage(): JSXElement {
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <Show when={preview()?.code}>
+          <Show when={activeCode()}>
             {(code) => (
               <Button
                 text={`Code: ${code()}`}
@@ -97,10 +185,16 @@ export function RoomPage(): JSXElement {
             fa={{ icon: "fa-copy" }}
             onClick={() => copyText(inviteUrl(), "Invite link")}
           />
+          <Button
+            text="Leave room"
+            danger={true}
+            fa={{ icon: "fa-sign-out-alt" }}
+            onClick={handleLeaveRoom}
+          />
         </div>
       </div>
 
-      <Show when={preview()?.config}>
+      <Show when={errorBanner() === null && activeConfig()}>
         {(config) => (
           <div class="flex flex-wrap items-center gap-4 rounded-lg bg-sub-alt/60 px-6 py-4 text-sm text-sub">
             <span>
@@ -116,14 +210,68 @@ export function RoomPage(): JSXElement {
               Max players:{" "}
               <strong class="text-text">{config().maxPlayers}</strong>
             </span>
+            <Show when={roomState.connectionStatus === "connected"}>
+              <span class="ml-auto flex items-center gap-1.5 text-xs text-main">
+                <Fa icon="fa-plug" />
+                <span>Connected</span>
+              </span>
+            </Show>
           </div>
         )}
       </Show>
 
-      <div class="flex items-center justify-center gap-3 rounded-lg bg-sub-alt/40 p-10 text-sub">
-        <Fa icon="fa-circle-notch" spin={true} class="text-main" />
-        <span>Connecting to room...</span>
-      </div>
+      <Show
+        when={errorBanner()}
+        fallback={
+          <Show
+            when={roomState.connectionStatus === "connected" && roomState.room}
+            fallback={
+              <div class="flex items-center justify-center gap-3 rounded-lg bg-sub-alt/40 p-10 text-sub">
+                <Fa icon="fa-circle-notch" spin={true} class="text-main" />
+                <span>
+                  {roomState.connectionStatus === "authenticating"
+                    ? "Authenticating..."
+                    : "Connecting to room..."}
+                </span>
+              </div>
+            }
+          >
+            {(room) => (
+              <LobbyRoster
+                participants={room().participants}
+                hostUid={room().hostUid}
+                currentUid={roomState.uid}
+                maxPlayers={room().config.maxPlayers}
+              />
+            )}
+          </Show>
+        }
+      >
+        {(err) => (
+          <div class="grid gap-4 rounded-lg bg-sub-alt/60 p-8 text-center">
+            <div class="flex items-center justify-center gap-2 text-lg font-semibold text-error">
+              <Fa icon="fa-exclamation-triangle" />
+              <span>{err().title}</span>
+            </div>
+            <p class="text-sm text-sub">{err().detail}</p>
+            <div class="flex justify-center gap-3">
+              <Show
+                when={
+                  roomState.connectionStatus === "replaced" ||
+                  roomState.connectionStatus === "disconnected"
+                }
+              >
+                <Button
+                  text="Reconnect"
+                  active={true}
+                  onClick={() => connectToRoom(roomId())}
+                />
+              </Show>
+              <Button text="Back to home" to="/" />
+            </div>
+          </div>
+        )}
+      </Show>
     </div>
   );
 }

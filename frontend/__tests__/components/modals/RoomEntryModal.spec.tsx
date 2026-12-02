@@ -68,6 +68,11 @@ vi.mock("../../../src/ts/states/notifications", () => ({
   showSuccessNotification: showSuccessNotificationMock,
 }));
 
+vi.mock("../../../src/ts/room/ws-client", () => ({
+  connectToRoom: vi.fn(),
+  leaveRoomAndDisconnect: vi.fn(),
+}));
+
 const sampleConfig: RoomConfig = {
   mode: "time",
   mode2: "60",
