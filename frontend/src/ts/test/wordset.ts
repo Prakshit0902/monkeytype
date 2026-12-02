@@ -1,5 +1,10 @@
 import { zipfyRandomArrayIndex } from "../utils/misc";
 import { randomElementFromArray, shuffle } from "../utils/arrays";
+import {
+  seededRandomElement,
+  seededShuffle,
+  seededZipfyRandomArrayIndex,
+} from "../utils/seeded-random";
 
 export type FunboxWordsFrequency = "normal" | "zipf";
 
@@ -10,12 +15,18 @@ export class Wordset {
   length: number;
   orderedIndex: number;
   shuffledIndexes: number[];
+  private rng: () => number;
 
-  constructor(words: string[]) {
+  constructor(words: string[], rng: () => number = Math.random) {
     this.words = words;
     this.length = this.words.length;
     this.shuffledIndexes = [];
     this.orderedIndex = 0;
+    this.rng = rng;
+  }
+
+  setRng(rng: () => number): void {
+    this.rng = rng;
   }
 
   resetIndexes(): void {
@@ -23,27 +34,40 @@ export class Wordset {
     this.shuffledIndexes = [];
   }
 
-  randomWord(mode: FunboxWordsFrequency): string {
-    if (mode === "zipf") {
-      return this.words[zipfyRandomArrayIndex(this.words.length)] as string;
-    } else {
-      return randomElementFromArray(this.words);
+  randomWord(mode: FunboxWordsFrequency, rng: () => number = this.rng): string {
+    if (rng === Math.random) {
+      if (mode === "zipf") {
+        return this.words[zipfyRandomArrayIndex(this.words.length)] as string;
+      } else {
+        return randomElementFromArray(this.words);
+      }
     }
+
+    if (mode === "zipf") {
+      return this.words[
+        seededZipfyRandomArrayIndex(this.words.length, rng)
+      ] as string;
+    }
+    return seededRandomElement(this.words, rng);
   }
 
-  shuffledWord(): string {
+  shuffledWord(rng: () => number = this.rng): string {
     if (this.shuffledIndexes.length === 0) {
-      this.generateShuffledIndexes();
+      this.generateShuffledIndexes(rng);
     }
     return this.words[this.shuffledIndexes.pop() as number] as string;
   }
 
-  generateShuffledIndexes(): void {
+  generateShuffledIndexes(rng: () => number = this.rng): void {
     this.shuffledIndexes = [];
     for (let i = 0; i < this.length; i++) {
       this.shuffledIndexes.push(i);
     }
-    shuffle(this.shuffledIndexes);
+    if (rng === Math.random) {
+      shuffle(this.shuffledIndexes);
+    } else {
+      seededShuffle(this.shuffledIndexes, rng);
+    }
   }
 
   nextWord(): string {
@@ -54,9 +78,14 @@ export class Wordset {
   }
 }
 
-export async function withWords(words: string[]): Promise<Wordset> {
+export async function withWords(
+  words: string[],
+  rng: () => number = Math.random,
+): Promise<Wordset> {
   if (currentWordset === null || words !== currentWordset.words) {
-    currentWordset = new Wordset(words);
+    currentWordset = new Wordset(words, rng);
+  } else {
+    currentWordset.setRng(rng);
   }
   currentWordset.resetIndexes();
   return currentWordset;

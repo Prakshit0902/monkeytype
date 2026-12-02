@@ -1,4 +1,5 @@
 import { randomElementFromArray } from "../utils/arrays";
+import { seededRandomElement } from "../utils/seeded-random";
 import { capitalizeFirstLetterOfEachWord } from "../utils/strings";
 
 type Pair = [string, string[]];
@@ -44,14 +45,20 @@ export async function check(word: string): Promise<boolean> {
   return true;
 }
 
-export async function replace(word: string): Promise<string> {
+export async function replace(
+  word: string,
+  rng: () => number = Math.random,
+): Promise<string> {
   const replacement = pairs.find((pair) =>
     word.match(RegExp(`^([\\W]*${pair[0]}[\\W]*)$`, "gi")),
   );
 
   if (replacement === undefined) return word;
 
-  const randomReplacement = randomElementFromArray(replacement[1]);
+  const randomReplacement =
+    rng === Math.random
+      ? randomElementFromArray(replacement[1])
+      : seededRandomElement(replacement[1], rng);
 
   return word.replace(
     RegExp(`^(?:([\\W]*)(${replacement[0]})([\\W]*))$`, "gi"),

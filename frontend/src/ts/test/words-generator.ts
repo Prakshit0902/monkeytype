@@ -1,4 +1,7 @@
-import { getTestSettings } from "./engine/test-settings";
+import {
+  getRoomTestSettingsOverrides,
+  getTestSettings,
+} from "./engine/test-settings";
 import { getConfig } from "../config/store";
 import { setConfig, setQuoteLengthAll, toggleFunbox } from "../config/setters";
 import { Wordset, FunboxWordsFrequency, withWords } from "./wordset";
@@ -18,6 +21,7 @@ import * as Misc from "../utils/misc";
 import * as Strings from "../utils/strings";
 import * as Arrays from "../utils/arrays";
 import * as GetText from "../utils/generate";
+import { seededGetNumbers, seededRandomElement } from "../utils/seeded-random";
 import { FunboxWordOrder } from "../utils/json-data";
 import {
   findSingleActiveFunboxWithFunction,
@@ -37,8 +41,23 @@ import { LanguageObject } from "@monkeytype/schemas/languages";
 import { getCurrentQuote, isRepeated, setCurrentQuote } from "../states/test";
 import * as TestWords from "./engine/test-words";
 
-//pin implementation
-const random = Math.random;
+// active room PRNG (null means resolve live Math.random at call time)
+let activeRng: (() => number) | null = null;
+
+export function resetActiveRng(): void {
+  activeRng = null;
+}
+
+function resolveRng(rng?: () => number): () => number {
+  return rng ?? activeRng ?? Math.random;
+}
+
+function randomElementWithRng<T>(array: readonly T[], rng: () => number): T {
+  if (rng === Math.random) {
+    return Arrays.randomElementFromArray([...array]);
+  }
+  return seededRandomElement(array, rng);
+}
 
 function shouldCapitalize(lastChar: string): boolean {
   return /[?!.؟]/.test(lastChar);
@@ -50,7 +69,9 @@ export async function punctuateWord(
   currentWord: string,
   index: number,
   maxindex: number,
+  rng?: () => number,
 ): Promise<string> {
+  const rngFn = resolveRng(rng);
   let word = currentWord;
 
   const currentLanguage = getTestSettings().language.split("_")[0];
@@ -76,7 +97,7 @@ export async function punctuateWord(
     }
 
     if (currentLanguage === "spanish") {
-      const rand = random();
+      const rand = rngFn();
       if (rand > 0.9) {
         word = `¿${word}`;
         spanishSentenceTracker = "?";
@@ -86,7 +107,7 @@ export async function punctuateWord(
       }
     }
   } else if (
-    (random() < 0.1 &&
+    (rngFn() < 0.1 &&
       lastChar !== "." &&
       lastChar !== "," &&
       index !== maxindex - 2) ||
@@ -98,7 +119,7 @@ export async function punctuateWord(
         spanishSentenceTracker = "";
       }
     } else {
-      const rand = random();
+      const rand = rngFn();
       if (rand <= 0.8) {
         if (currentLanguage === "kurdish") {
           word += ".";
@@ -150,14 +171,14 @@ export async function punctuateWord(
       }
     }
   } else if (
-    random() < 0.01 &&
+    rngFn() < 0.01 &&
     lastChar !== "," &&
     lastChar !== "." &&
     currentLanguage !== "russian"
   ) {
     word = `"${word}"`;
   } else if (
-    random() < 0.011 &&
+    rngFn() < 0.011 &&
     lastChar !== "," &&
     lastChar !== "." &&
     currentLanguage !== "russian" &&
@@ -165,9 +186,9 @@ export async function punctuateWord(
     currentLanguage !== "slovak"
   ) {
     word = `'${word}'`;
-  } else if (random() < 0.012 && lastChar !== "," && lastChar !== ".") {
+  } else if (rngFn() < 0.012 && lastChar !== "," && lastChar !== ".") {
     if (currentLanguage === "code") {
-      const r = random();
+      const r = rngFn();
       const brackets = ["()", "{}", "[]", "<>"];
 
       // add `word` in javascript
@@ -188,7 +209,7 @@ export async function punctuateWord(
       word = `(${word})`;
     }
   } else if (
-    random() < 0.013 &&
+    rngFn() < 0.013 &&
     lastChar !== "," &&
     lastChar !== "." &&
     lastChar !== ";" &&
@@ -205,14 +226,14 @@ export async function punctuateWord(
       word += ":";
     }
   } else if (
-    random() < 0.014 &&
+    rngFn() < 0.014 &&
     lastChar !== "," &&
     lastChar !== "." &&
     previousWord !== "-"
   ) {
     word = "-";
   } else if (
-    random() < 0.015 &&
+    rngFn() < 0.015 &&
     lastChar !== "," &&
     lastChar !== "." &&
     lastChar !== ";" &&
@@ -234,7 +255,7 @@ export async function punctuateWord(
     } else {
       word += ";";
     }
-  } else if (random() < 0.2 && lastChar !== ",") {
+  } else if (rngFn() < 0.2 && lastChar !== ",") {
     if (
       currentLanguage === "arabic" ||
       currentLanguage === "urdu" ||
@@ -249,7 +270,7 @@ export async function punctuateWord(
     } else {
       word += ",";
     }
-  } else if (random() < 0.25 && currentLanguage === "code") {
+  } else if (rngFn() < 0.25 && currentLanguage === "code") {
     const specials = ["{", "}", "[", "]", "(", ")", ";", "=", "+", "%", "/"];
     const specialsC = [
       "{",
@@ -291,20 +312,20 @@ export async function punctuateWord(
         !getTestSettings().language.startsWith("code_css")) ||
       getTestSettings().language.startsWith("code_arduino")
     ) {
-      word = Arrays.randomElementFromArray(specialsC);
+      word = randomElementWithRng(specialsC, rngFn);
     } else {
       if (getTestSettings().language.startsWith("code_javascript")) {
-        word = Arrays.randomElementFromArray([...specials, "`"]);
+        word = randomElementWithRng([...specials, "`"], rngFn);
       } else {
-        word = Arrays.randomElementFromArray(specials);
+        word = randomElementWithRng(specials, rngFn);
       }
     }
   } else if (
-    random() < 0.5 &&
+    rngFn() < 0.5 &&
     currentLanguage === "english" &&
     (await EnglishPunctuation.check(word))
   ) {
-    word = await applyEnglishPunctuationToWord(word);
+    word = await applyEnglishPunctuationToWord(word, rngFn);
   }
 
   if (word.includes("\t")) {
@@ -319,8 +340,11 @@ export async function punctuateWord(
   return word;
 }
 
-async function applyEnglishPunctuationToWord(word: string): Promise<string> {
-  return EnglishPunctuation.replace(word);
+async function applyEnglishPunctuationToWord(
+  word: string,
+  rng: () => number,
+): Promise<string> {
+  return EnglishPunctuation.replace(word, rng);
 }
 
 function getFunboxWordsFrequency(): FunboxWordsFrequency | undefined {
@@ -521,7 +545,9 @@ async function getQuoteWordList(
   language: LanguageObject,
   isCurrent: () => boolean,
   wordOrder?: FunboxWordOrder,
+  rng?: () => number,
 ): Promise<string[]> {
+  const rngFn = resolveRng(rng);
   if (isRepeated()) {
     if (currentWordset === null) {
       throw new WordGenError("Current wordset is null");
@@ -542,8 +568,12 @@ async function getQuoteWordList(
   hideLoaderBar();
   assertCurrent(isCurrent);
 
+  const inRoom = getRoomTestSettingsOverrides() !== null;
+
   if (languageQuotes.quotes.length === 0) {
-    setConfig("mode", "words");
+    if (!inRoom) {
+      setConfig("mode", "words");
+    }
     throw new WordGenError(
       `No ${getTestSettings()
         .language.replace(/_\d*k$/g, "")
@@ -561,29 +591,50 @@ async function getQuoteWordList(
       getTestSettings().selectedQuoteId,
     );
     if (targetQuote === undefined) {
-      setQuoteLengthAll();
+      if (!inRoom) {
+        setQuoteLengthAll();
+      }
       throw new WordGenError(
         `Quote ${getTestSettings().selectedQuoteId} does not exist`,
       );
     }
     picked = targetQuote;
   } else if (getTestSettings().quoteLength.includes(-3)) {
-    const randomQuote = pickFavoriteQuote(
-      languageQuotes,
-      getFavoriteQuoteIds(getTestSettings().language),
-    );
+    const favoriteIds = getFavoriteQuoteIds(getTestSettings().language);
+    const randomQuote =
+      rngFn === Math.random
+        ? pickFavoriteQuote(languageQuotes, favoriteIds)
+        : favoriteIds.length === 0
+          ? null
+          : (getQuoteById(
+              languageQuotes,
+              parseInt(seededRandomElement(favoriteIds, rngFn), 10),
+            ) ?? null);
     if (randomQuote === null) {
-      setQuoteLengthAll();
+      if (!inRoom) {
+        setQuoteLengthAll();
+      }
       throw new WordGenError("No favorite quotes found");
     }
     picked = randomQuote;
   } else {
-    const randomQuote = pickQueuedQuote(
-      languageQuotes,
-      getTestSettings().quoteLength,
-    );
+    let randomQuote: Quote | null;
+    if (rngFn === Math.random) {
+      randomQuote = pickQueuedQuote(
+        languageQuotes,
+        getTestSettings().quoteLength,
+      );
+    } else {
+      const candidates = getTestSettings().quoteLength.flatMap((group) =>
+        group < 0 ? [] : (languageQuotes.groups[group] ?? []),
+      );
+      randomQuote =
+        candidates.length === 0 ? null : seededRandomElement(candidates, rngFn);
+    }
     if (randomQuote === null) {
-      setQuoteLengthAll();
+      if (!inRoom) {
+        setQuoteLengthAll();
+      }
       throw new WordGenError("No quotes found for selected quote length");
     }
     picked = randomQuote;
@@ -674,7 +725,10 @@ function assertCurrent(isCurrent: () => boolean): void {
 export async function generateWords(
   language: LanguageObject,
   isCurrent: () => boolean,
+  rng?: () => number,
 ): Promise<GenerateWordsReturn> {
+  activeRng = rng ?? null;
+  spanishSentenceTracker = "";
   if (!isRepeated()) {
     previousGetNextWordReturns = [];
   }
@@ -706,7 +760,7 @@ export async function generateWords(
     // cached Wordset (keyed by array identity) would keep a stale length
     wordList = [...getTestSettings().customText.text];
   } else if (getTestSettings().mode === "quote") {
-    wordList = await getQuoteWordList(language, isCurrent, wordOrder);
+    wordList = await getQuoteWordList(language, isCurrent, wordOrder, rng);
   } else if (getTestSettings().mode === "zen") {
     wordList = [];
   }
@@ -741,7 +795,7 @@ export async function generateWords(
       currentWordset = result;
     }
   } else {
-    currentWordset = await withWords(wordList);
+    currentWordset = await withWords(wordList, rng);
     assertCurrent(isCurrent);
   }
 
@@ -760,6 +814,7 @@ export async function generateWords(
       Arrays.nthElementFromArray(rawWordList, -1) ?? "",
       Arrays.nthElementFromArray(rawWordList, -2) ?? "",
       isCurrent,
+      rng,
     );
     rawWordList.push(nextWord.wordRaw);
     ret.words.push(nextWord.word);
@@ -818,7 +873,9 @@ export async function getNextWord(
   previousWord: string | undefined,
   previousWord2: string | undefined,
   isCurrent: () => boolean = () => true,
+  rng?: () => number,
 ): Promise<GetNextWordReturn> {
+  const rngFn = resolveRng(rng);
   assertCurrent(isCurrent);
   console.debug("Getting next word", {
     isRepeated: isRepeated(),
@@ -882,7 +939,7 @@ export async function getNextWord(
   }
 
   const funboxFrequency = getFunboxWordsFrequency() ?? "normal";
-  let randomWord = currentWordset.randomWord(funboxFrequency);
+  let randomWord = currentWordset.randomWord(funboxFrequency, rngFn);
   const previousWordRaw = previousWord
     ?.replace(/[.?!":\-,]/g, "")
     .toLowerCase();
@@ -906,17 +963,17 @@ export async function getNextWord(
       getTestSettings().customText.mode === "random" &&
       (currentWordset.length < 4 || PractiseWords.before.mode !== null)
     ) {
-      randomWord = currentWordset.randomWord(funboxFrequency);
+      randomWord = currentWordset.randomWord(funboxFrequency, rngFn);
     } else if (
       getTestSettings().mode === "custom" &&
       getTestSettings().customText.mode === "shuffle"
     ) {
-      randomWord = currentWordset.shuffledWord();
+      randomWord = currentWordset.shuffledWord(rngFn);
     } else if (
       getTestSettings().mode === "custom" &&
       getTestSettings().customText.limit.mode === "section"
     ) {
-      randomWord = currentWordset.randomWord(funboxFrequency);
+      randomWord = currentWordset.randomWord(funboxFrequency, rngFn);
 
       const previousSection = Arrays.nthElementFromArray(sectionHistory, -1);
       const previousSection2 = Arrays.nthElementFromArray(sectionHistory, -2);
@@ -927,7 +984,7 @@ export async function getNextWord(
         (previousSection === randomWord || previousSection2 === randomWord)
       ) {
         regenerationCount++;
-        randomWord = currentWordset.randomWord(funboxFrequency);
+        randomWord = currentWordset.randomWord(funboxFrequency, rngFn);
       }
     } else if (isCurrentlyUsingFunboxSection) {
       randomWord = funboxSection.join(" ");
@@ -954,7 +1011,7 @@ export async function getNextWord(
             /[0-9]/i.test(randomWord)))
       ) {
         regenarationCount++;
-        randomWord = currentWordset.randomWord(funboxFrequency);
+        randomWord = currentWordset.randomWord(funboxFrequency, rngFn);
         firstAfterSplit = randomWord.split(" ")[0] as string;
         firstAfterSplitLazy = applyLazyModeToWord(
           firstAfterSplit,
@@ -1026,6 +1083,7 @@ export async function getNextWord(
       randomWord,
       wordIndex,
       wordsBound,
+      rngFn,
     );
     assertCurrent(isCurrent);
   }
@@ -1034,8 +1092,11 @@ export async function getNextWord(
   assertCurrent(isCurrent);
 
   if (getTestSettings().numbers) {
-    if (random() < 0.1) {
-      randomWord = GetText.getNumbers(4);
+    if (rngFn() < 0.1) {
+      randomWord =
+        rngFn === Math.random
+          ? GetText.getNumbers(4)
+          : seededGetNumbers(4, rngFn);
 
       if (getTestSettings().language.startsWith("kurdish")) {
         randomWord = Misc.convertNumberToArabic(randomWord);
