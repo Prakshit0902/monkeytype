@@ -1,0 +1,228 @@
+import { ServerRoomWsMessage } from "@monkeytype/contracts/room-ws";
+import * as RoomDal from "../../dal/room";
+import { getCachedConfiguration } from "../../init/configuration";
+import { publishRoomEvent, subscribeRoom } from "../pubsub";
+import { evictSocketByConnectionId, RoomSocketContext } from "../server";
+
+const ERROR_MESSAGES: Record<
+  | "ROOM_NOT_FOUND"
+  | "ROOM_ALREADY_STARTED"
+  | "ROOM_FULL"
+  | "ALREADY_IN_ANOTHER_ROOM",
+  string
+> = {
+  ROOM_NOT_FOUND: "Room not found or expired",
+  ROOM_ALREADY_STARTED: "Room has already started",
+  ROOM_FULL: "Room is full",
+  ALREADY_IN_ANOTHER_ROOM: "You are already active in another room",
+};
+
+async function rollbackMidJoin(
+  ctx: RoomSocketContext,
+  roomId: string,
+  uid: string,
+  emptyRoomTtlSeconds: number,
+  activeRoomTtlSeconds: number,
+): Promise<void> {
+  const leaveResult = await RoomDal.leaveRoom({
+    roomId,
+    uid,
+    connectionId: ctx.connectionId,
+    emptyRoomTtlSeconds,
+    activeRoomTtlSeconds,
+  });
+
+  if (!leaveResult.left) {
+    return;
+  }
+
+  await publishRoomEvent(roomId, {
+    type: "participant-left",
+    uid,
+    newHostUid: leaveResult.hostChanged ? leaveResult.newHostUid : undefined,
+    reason: "disconnected",
+  });
+
+  if (leaveResult.hostChanged && leaveResult.remaining > 0) {
+    await publishRoomEvent(roomId, {
+      type: "host-changed",
+      hostUid: leaveResult.newHostUid,
+    });
+  }
+}
+
+export async function handleJoinRoom(
+  ctx: RoomSocketContext,
+  roomId: string,
+): Promise<void> {
+  if (ctx.closed || ctx.isJoining) {
+    return;
+  }
+
+  if (ctx.uid === null || ctx.name === null) {
+    ctx.send({
+      type: "error",
+      code: "UNAUTHORIZED",
+      message: "Socket is not authenticated",
+    });
+    return;
+  }
+
+  if (ctx.roomId === roomId) {
+    return;
+  }
+
+  if (ctx.roomId !== null) {
+    ctx.send({
+      type: "error",
+      code: "ALREADY_IN_ANOTHER_ROOM",
+      message: "Leave your current room before joining another",
+    });
+    return;
+  }
+
+  ctx.isJoining = true;
+  const uid = ctx.uid;
+  const name = ctx.name;
+
+  try {
+    const config = await getCachedConfiguration();
+    if (ctx.closed) {
+      return;
+    }
+
+    const result = await RoomDal.joinRoom({
+      roomId,
+      uid,
+      name,
+      connectionId: ctx.connectionId,
+      activeRoomTtlSeconds: config.rooms.activeRoomTtlSeconds,
+    });
+
+    if (!result.ok) {
+      if (!ctx.closed) {
+        ctx.send({
+          type: "error",
+          code: result.code,
+          message: ERROR_MESSAGES[result.code],
+        });
+      }
+      return;
+    }
+
+    if (ctx.closed) {
+      await rollbackMidJoin(
+        ctx,
+        roomId,
+        uid,
+        config.rooms.emptyRoomTtlSeconds,
+        config.rooms.activeRoomTtlSeconds,
+      );
+      return;
+    }
+
+    const isReplacement =
+      result.previousConnectionId !== "" &&
+      result.previousConnectionId !== ctx.connectionId;
+
+    if (isReplacement) {
+      evictSocketByConnectionId(
+        result.previousConnectionId,
+        4001,
+        "Replaced by newer connection",
+      );
+    }
+
+    const unsubscribe = await subscribeRoom(
+      roomId,
+      (event: ServerRoomWsMessage) => {
+        ctx.send(event);
+      },
+    );
+
+    if (ctx.closed) {
+      await unsubscribe();
+      await rollbackMidJoin(
+        ctx,
+        roomId,
+        uid,
+        config.rooms.emptyRoomTtlSeconds,
+        config.rooms.activeRoomTtlSeconds,
+      );
+      return;
+    }
+
+    ctx.roomId = roomId;
+    ctx.unsubscribeRoom = unsubscribe;
+    ctx.isJoining = false;
+
+    ctx.send({
+      type: "room-snapshot",
+      snapshot: result.snapshot,
+    });
+
+    if (!isReplacement) {
+      await publishRoomEvent(roomId, {
+        type: "participant-joined",
+        participant: result.participant,
+      });
+    }
+  } finally {
+    ctx.isJoining = false;
+  }
+}
+
+async function leaveCurrentRoom(
+  ctx: RoomSocketContext,
+  reason: "left" | "disconnected",
+): Promise<void> {
+  const unsubscribe = ctx.unsubscribeRoom;
+  const roomId = ctx.roomId;
+  const uid = ctx.uid;
+
+  ctx.unsubscribeRoom = null;
+  ctx.roomId = null;
+
+  if (unsubscribe !== null) {
+    await unsubscribe();
+  }
+
+  if (uid === null || roomId === null) {
+    return;
+  }
+
+  const config = await getCachedConfiguration();
+  const result = await RoomDal.leaveRoom({
+    roomId,
+    uid,
+    connectionId: ctx.connectionId,
+    emptyRoomTtlSeconds: config.rooms.emptyRoomTtlSeconds,
+    activeRoomTtlSeconds: config.rooms.activeRoomTtlSeconds,
+  });
+
+  if (!result.left) {
+    return;
+  }
+
+  await publishRoomEvent(roomId, {
+    type: "participant-left",
+    uid,
+    newHostUid: result.hostChanged ? result.newHostUid : undefined,
+    reason,
+  });
+
+  if (result.hostChanged && result.remaining > 0) {
+    await publishRoomEvent(roomId, {
+      type: "host-changed",
+      hostUid: result.newHostUid,
+    });
+  }
+}
+
+export async function handleLeaveRoom(ctx: RoomSocketContext): Promise<void> {
+  await leaveCurrentRoom(ctx, "left");
+}
+
+export async function handleDisconnect(ctx: RoomSocketContext): Promise<void> {
+  await leaveCurrentRoom(ctx, "disconnected");
+}

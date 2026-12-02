@@ -6,7 +6,8 @@ import {
   updateFromConfigurationFile,
 } from "./init/configuration";
 import app from "./app";
-import { Server } from "http";
+import { createServer, Server } from "http";
+import { WebSocketServer } from "ws";
 import { version } from "./version";
 import { recordServerVersion } from "./utils/prometheus";
 import * as RedisClient from "./init/redis";
@@ -19,6 +20,7 @@ import { createIndicies as leaderboardDbSetup } from "./dal/leaderboards";
 import { createIndicies as blocklistDbSetup } from "./dal/blocklist";
 import { createIndicies as connectionsDbSetup } from "./dal/connections";
 import { getErrorMessage } from "./utils/error";
+import { closeWebSocketServer, initWebSocketServer } from "./ws/server";
 
 async function bootServer(port: number): Promise<Server> {
   try {
@@ -89,7 +91,37 @@ async function bootServer(port: number): Promise<Server> {
     return process.exit(1);
   }
 
-  return app.listen(port, () => {
+  const httpServer = createServer(app);
+  const wss: WebSocketServer = initWebSocketServer(httpServer);
+
+  const shutdown = async (signal: string): Promise<void> => {
+    Logger.info(`Received ${signal}, shutting down...`);
+    await closeWebSocketServer(wss);
+    await RedisClient.getConnection()
+      ?.quit()
+      .catch((err: unknown) => {
+        Logger.error(
+          `Failed to close Redis connection: ${getErrorMessage(err) ?? String(err)}`,
+        );
+      });
+    await db.close().catch((err: unknown) => {
+      Logger.error(
+        `Failed to close database connection: ${getErrorMessage(err) ?? String(err)}`,
+      );
+    });
+    httpServer.close(() => {
+      process.exit(0);
+    });
+  };
+
+  process.once("SIGTERM", () => {
+    void shutdown("SIGTERM");
+  });
+  process.once("SIGINT", () => {
+    void shutdown("SIGINT");
+  });
+
+  return httpServer.listen(port, () => {
     Logger.success(`API server listening on port ${port}`);
   });
 }
