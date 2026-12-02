@@ -63,6 +63,32 @@ export type RedisConnectionWithCustomMethods = Redis & {
     nowMs: string,
     emptyRoomTtlSeconds: string,
   ) => Promise<[number, string, string?]>;
+  roomJoin: (
+    keyCount: number,
+    metaKey: string,
+    participantsKey: string,
+    orderKey: string,
+    activeRoomKey: string,
+    roomId: string,
+    uid: string,
+    name: string,
+    connectionId: string,
+    nowMs: string,
+    activeRoomTtlSeconds: string,
+  ) => Promise<[number, string, string?, string?]>;
+  roomLeave: (
+    keyCount: number,
+    metaKey: string,
+    participantsKey: string,
+    orderKey: string,
+    activeRoomKey: string,
+    roomId: string,
+    uid: string,
+    connectionId: string,
+    nowMs: string,
+    emptyRoomTtlSeconds: string,
+    activeRoomTtlSeconds: string,
+  ) => Promise<[number, string, number, string, number]>;
 };
 
 let connection: IORedis.Redis;
@@ -139,4 +165,12 @@ export function getConnection(): RedisConnectionWithCustomMethods | null {
   }
 
   return connection as RedisConnectionWithCustomMethods;
+}
+
+export function createSubscriberConnection(): Redis | null {
+  const main = getConnection();
+  if (main === null) {
+    return null;
+  }
+  return main.duplicate();
 }

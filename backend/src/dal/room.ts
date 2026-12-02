@@ -1,8 +1,12 @@
 import crypto from "crypto";
 import { v4 as uuidv4 } from "uuid";
+import { z } from "zod";
 import {
   RoomConfig,
   RoomConfigSchema,
+  RoomParticipant,
+  RoomParticipantSchema,
+  RoomSnapshot,
   RoomState,
   RoomStateSchema,
   RoomType,
@@ -221,4 +225,201 @@ export async function getRoomMetaByCode(
   }
 
   return await getRoomMetaById(roomId);
+}
+
+const StoredParticipantJsonSchema = z
+  .object({
+    connectionId: z.string().optional(),
+  })
+  .passthrough();
+
+function parsePublicParticipant(json: string): RoomParticipant {
+  const { connectionId: _connectionId, ...publicFields } = parseJsonWithSchema(
+    json,
+    StoredParticipantJsonSchema,
+  );
+  return RoomParticipantSchema.parse(publicFields);
+}
+
+export type JoinRoomResult =
+  | {
+      ok: true;
+      previousConnectionId: string;
+      participant: RoomParticipant;
+      snapshot: RoomSnapshot;
+    }
+  | {
+      ok: false;
+      code:
+        | "ROOM_NOT_FOUND"
+        | "ROOM_ALREADY_STARTED"
+        | "ROOM_FULL"
+        | "ALREADY_IN_ANOTHER_ROOM";
+      activeRoomId?: string;
+    };
+
+export type LeaveRoomResult = {
+  left: boolean;
+  reason: string;
+  hostChanged: boolean;
+  newHostUid: string | null;
+  remaining: number;
+};
+
+export async function getRoomSnapshot(
+  roomId: string,
+): Promise<RoomSnapshot | null> {
+  const connection = requireRedis();
+
+  const pipelineResults = await connection
+    .pipeline()
+    .hgetall(roomMetaKey(roomId))
+    .hgetall(roomParticipantsKey(roomId))
+    .zrange(roomOrderKey(roomId), 0, -1)
+    .exec();
+
+  if (pipelineResults === null) {
+    throw new MonkeyError(503, "Competitive rooms require Redis");
+  }
+
+  const [metaErr, metaVal] = pipelineResults[0] ?? [];
+  const [partErr, partVal] = pipelineResults[1] ?? [];
+  const [orderErr, orderVal] = pipelineResults[2] ?? [];
+  if (metaErr !== null && metaErr !== undefined) throw metaErr;
+  if (partErr !== null && partErr !== undefined) throw partErr;
+  if (orderErr !== null && orderErr !== undefined) throw orderErr;
+
+  const meta = parseRoomMetaHash((metaVal ?? {}) as Record<string, string>);
+  if (meta === null) {
+    return null;
+  }
+
+  const rawParticipants = (partVal ?? {}) as Record<string, string>;
+  const order = (orderVal ?? []) as string[];
+
+  const participantMap = new Map<string, RoomParticipant>();
+  for (const [uid, json] of Object.entries(rawParticipants)) {
+    const parsed = parsePublicParticipant(json);
+    participantMap.set(uid, parsed);
+  }
+
+  const participants: RoomParticipant[] = [];
+  for (const uid of order) {
+    const p = participantMap.get(uid);
+    if (p !== undefined) {
+      participants.push(p);
+      participantMap.delete(uid);
+    }
+  }
+  for (const p of participantMap.values()) {
+    participants.push(p);
+  }
+
+  return {
+    roomId: meta.roomId,
+    code: meta.code,
+    type: meta.type,
+    state: meta.state,
+    creatorUid: meta.creatorUid,
+    hostUid: meta.hostUid,
+    config: meta.config,
+    participants,
+  };
+}
+
+export async function joinRoom(options: {
+  roomId: string;
+  uid: string;
+  name: string;
+  connectionId: string;
+  activeRoomTtlSeconds: number;
+}): Promise<JoinRoomResult> {
+  const connection = requireRedis();
+  const { roomId, uid, name, connectionId, activeRoomTtlSeconds } = options;
+  // third -> previous connection id , fourth -> json encoded participants list
+  const [ok, reason, third, fourth] = await connection.roomJoin(
+    4,
+    roomMetaKey(roomId),
+    roomParticipantsKey(roomId),
+    roomOrderKey(roomId),
+    userActiveRoomKey(uid),
+    roomId,
+    uid,
+    name,
+    connectionId,
+    String(Date.now()),
+    String(activeRoomTtlSeconds),
+  );
+
+  if (ok !== 1) {
+    if (reason === "ALREADY_IN_ANOTHER_ROOM") {
+      return {
+        ok: false,
+        code: "ALREADY_IN_ANOTHER_ROOM",
+        activeRoomId: third,
+      };
+    }
+    if (
+      reason === "ROOM_NOT_FOUND" ||
+      reason === "ROOM_ALREADY_STARTED" ||
+      reason === "ROOM_FULL"
+    ) {
+      return { ok: false, code: reason };
+    }
+    throw new MonkeyError(500, `Failed to join room: ${reason}`);
+  }
+
+  const participant = parsePublicParticipant(fourth ?? "{}");
+  const snapshot = await getRoomSnapshot(roomId);
+  if (snapshot === null) {
+    return { ok: false, code: "ROOM_NOT_FOUND" };
+  }
+
+  return {
+    ok: true,
+    previousConnectionId: third ?? "",
+    participant,
+    snapshot,
+  };
+}
+
+export async function leaveRoom(options: {
+  roomId: string;
+  uid: string;
+  connectionId?: string;
+  emptyRoomTtlSeconds: number;
+  activeRoomTtlSeconds: number;
+}): Promise<LeaveRoomResult> {
+  const connection = requireRedis();
+  const {
+    roomId,
+    uid,
+    connectionId = "",
+    emptyRoomTtlSeconds,
+    activeRoomTtlSeconds,
+  } = options;
+
+  const [ok, reason, hostChangedRaw, newHostRaw, remainingRaw] =
+    await connection.roomLeave(
+      4,
+      roomMetaKey(roomId),
+      roomParticipantsKey(roomId),
+      roomOrderKey(roomId),
+      userActiveRoomKey(uid),
+      roomId,
+      uid,
+      connectionId,
+      String(Date.now()),
+      String(emptyRoomTtlSeconds),
+      String(activeRoomTtlSeconds),
+    );
+
+  return {
+    left: ok === 1,
+    reason,
+    hostChanged: hostChangedRaw === 1,
+    newHostUid:
+      newHostRaw !== undefined && newHostRaw !== "" ? newHostRaw : null,
+    remaining: remainingRaw ?? 0,
+  };
 }
