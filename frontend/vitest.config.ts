@@ -93,6 +93,7 @@ export const projects: UserWorkspaceConfig[] = [
         "__tests__/__harness__/setup-jsx.ts",
         "__tests__/__harness__/mock-dom.ts",
         "__tests__/__harness__/mock-firebase.ts",
+        "__tests__/__harness__/mock-static.ts",
       ],
       globals: true,
     },
