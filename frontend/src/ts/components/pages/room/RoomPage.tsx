@@ -2,13 +2,17 @@ import { useParams } from "@tanstack/solid-router";
 import { createMemo, JSXElement, onCleanup, onMount, Show } from "solid-js";
 
 import { createEffectOn } from "../../../hooks/effects";
+import { clearRoomTestState } from "../../../room/room-test-adapter";
 import { connectToRoom, leaveRoomAndDisconnect } from "../../../room/ws-client";
 import { navigate } from "../../../router/navigate";
 import {
   showErrorNotification,
   showSuccessNotification,
 } from "../../../states/notifications";
-import { getRoomState } from "../../../states/room";
+import {
+  clearCountdownAbortedReason,
+  getRoomState,
+} from "../../../states/room";
 import { Button } from "../../common/Button";
 import { Fa } from "../../common/Fa";
 import {
@@ -20,6 +24,7 @@ import {
 import { LobbyControls } from "./LobbyControls";
 import { LobbyRoster } from "./LobbyRoster";
 import { RoomConfigPanel } from "./RoomConfigPanel";
+import { RoomRaceView } from "./RoomRaceView";
 
 function readPreviewFromKey(
   storageKey: string,
@@ -90,6 +95,7 @@ export function RoomPage(): JSXElement {
   );
 
   onCleanup(() => {
+    clearRoomTestState();
     leaveRoomAndDisconnect();
   });
 
@@ -107,11 +113,19 @@ export function RoomPage(): JSXElement {
   };
 
   const handleLeaveRoom = (): void => {
+    clearRoomTestState();
     leaveRoomAndDisconnect();
     void navigate({ to: "/" });
   };
 
   const errorBanner = (): { title: string; detail: string } | null => {
+    if (roomState.forfeitedNotice !== null) {
+      return {
+        title: "Round forfeited",
+        detail: roomState.forfeitedNotice,
+      };
+    }
+
     if (roomState.connectionStatus === "replaced") {
       return {
         title: "Session replaced",
@@ -239,20 +253,56 @@ export function RoomPage(): JSXElement {
             }
           >
             {(room) => (
-              <div class="grid gap-6">
-                <RoomConfigPanel
-                  room={room()}
-                  currentUid={roomState.uid}
-                  configResetNotice={roomState.configResetNotice}
-                />
-                <LobbyRoster
-                  participants={room().participants}
-                  hostUid={room().hostUid}
-                  currentUid={roomState.uid}
-                  maxPlayers={room().config.maxPlayers}
-                />
-                <LobbyControls room={room()} currentUid={roomState.uid} />
-              </div>
+              <Show
+                when={
+                  (room().state === "countdown" ||
+                    room().state === "competing") &&
+                  roomState.activeRound !== null
+                }
+                fallback={
+                  <div class="grid gap-6">
+                    <Show when={roomState.countdownAbortedReason}>
+                      {(reason) => (
+                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-error/15 px-5 py-3 text-sm text-error">
+                          <div class="flex items-center gap-2">
+                            <Fa icon="fa-exclamation-triangle" />
+                            <span>Countdown aborted: {reason()}</span>
+                          </div>
+                          <Button
+                            text="Dismiss"
+                            variant="text"
+                            onClick={clearCountdownAbortedReason}
+                          />
+                        </div>
+                      )}
+                    </Show>
+                    <RoomConfigPanel
+                      room={room()}
+                      currentUid={roomState.uid}
+                      configResetNotice={roomState.configResetNotice}
+                    />
+                    <LobbyRoster
+                      participants={room().participants}
+                      hostUid={room().hostUid}
+                      currentUid={roomState.uid}
+                      maxPlayers={room().config.maxPlayers}
+                    />
+                    <LobbyControls room={room()} currentUid={roomState.uid} />
+                  </div>
+                }
+              >
+                <Show when={roomState.activeRound}>
+                  {(activeRound) => (
+                    <RoomRaceView
+                      room={room()}
+                      currentUid={roomState.uid}
+                      activeRound={activeRound()}
+                      lowNetwork={roomState.lowNetwork}
+                      localRaceFinished={roomState.localRaceFinished}
+                    />
+                  )}
+                </Show>
+              </Show>
             )}
           </Show>
         }
@@ -267,8 +317,9 @@ export function RoomPage(): JSXElement {
             <div class="flex justify-center gap-3">
               <Show
                 when={
-                  roomState.connectionStatus === "replaced" ||
-                  roomState.connectionStatus === "disconnected"
+                  (roomState.connectionStatus === "replaced" ||
+                    roomState.connectionStatus === "disconnected") &&
+                  roomState.forfeitedNotice === null
                 }
               >
                 <Button

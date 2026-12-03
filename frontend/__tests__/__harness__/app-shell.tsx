@@ -297,6 +297,7 @@ vi.mock(
   "../../src/ts/components/pages/profile/ProfileSearchPage",
   stubPage("ProfileSearchPage"),
 );
+vi.mock("../../src/ts/components/pages/room/RoomPage", stubPage("RoomPage"));
 vi.mock(
   "../../src/ts/components/pages/settings/SettingsPage",
   stubPage("SettingsPage"),

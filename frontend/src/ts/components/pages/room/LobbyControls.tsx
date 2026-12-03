@@ -1,8 +1,7 @@
 import { RoomSnapshot } from "@monkeytype/schemas/rooms";
 import { createMemo, JSXElement, Show } from "solid-js";
 
-import { sendSetReady } from "../../../room/ws-client";
-import { showNoticeNotification } from "../../../states/notifications";
+import { sendSetReady, sendStartRace } from "../../../room/ws-client";
 import { Button } from "../../common/Button";
 
 type LobbyControlsProps = {
@@ -68,9 +67,7 @@ export function LobbyControls(props: LobbyControlsProps): JSXElement {
             fa={{ icon: "fa-flag-checkered" }}
             active={canStart()}
             disabled={!canStart()}
-            onClick={() => {
-              showNoticeNotification("Race execution unlocks in Slice 6");
-            }}
+            onClick={() => sendStartRace()}
           />
         </Show>
       </div>
