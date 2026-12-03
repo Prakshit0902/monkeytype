@@ -5,20 +5,27 @@ import {
 } from "@monkeytype/contracts/room-ws";
 import { RoomConfig } from "@monkeytype/schemas/rooms";
 import { getAuthToken } from "../auth/actions";
+import { blurInputElement } from "../input/input-element";
 import { showErrorNotification } from "../states/notifications";
 import {
+  getRoomState,
   handleRoomServerMessage,
   handleRoomSocketClosed,
   isFatalRoomError,
   resetRoomState,
   setRoomConnectionStatus,
   setRoomError,
+  setRoomLowNetwork,
 } from "../states/room";
+import * as TestLogic from "../test/test-logic";
+import { clearRoomTestState, setRoomRaceActive } from "./room-test-adapter";
 
-const CLIENT_PING_INTERVAL_MS = 15_000;
+const CLIENT_PING_INTERVAL_MS = 10_000;
+const LOW_NETWORK_PING_THRESHOLD_MS = 3_000;
 
 let activeSocket: WebSocket | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
+let lowNetworkTimer: ReturnType<typeof setTimeout> | null = null;
 let intentionalClose = false;
 let connectionEpoch = 0;
 
@@ -30,11 +37,30 @@ function getWebSocketUrl(): string {
   return url.toString();
 }
 
+function clearLowNetworkTimer(): void {
+  if (lowNetworkTimer !== null) {
+    clearTimeout(lowNetworkTimer);
+    lowNetworkTimer = null;
+  }
+}
+
 function clearPingTimer(): void {
   if (pingTimer !== null) {
     clearInterval(pingTimer);
     pingTimer = null;
   }
+  clearLowNetworkTimer();
+}
+
+function sendTrackedPing(): void {
+  if (!sendRoomWsMessage({ type: "ping", clientTime: Date.now() })) {
+    return;
+  }
+  clearLowNetworkTimer();
+  lowNetworkTimer = setTimeout(() => {
+    lowNetworkTimer = null;
+    setRoomLowNetwork(true);
+  }, LOW_NETWORK_PING_THRESHOLD_MS);
 }
 
 export function sendRoomWsMessage(msg: ClientRoomWsMessage): boolean {
@@ -51,6 +77,10 @@ export function sendUpdateConfig(config: RoomConfig): boolean {
 
 export function sendSetReady(ready: boolean): boolean {
   return sendRoomWsMessage({ type: "set-ready", ready });
+}
+
+export function sendStartRace(): boolean {
+  return sendRoomWsMessage({ type: "start-race" });
 }
 
 function closeCurrentSocket(code = 1000, reason = "Closing"): void {
@@ -74,12 +104,16 @@ export function leaveRoomAndDisconnect(): void {
     activeSocket.send(JSON.stringify({ type: "leave-room" }));
   }
   closeCurrentSocket(1000, "Left room");
+  clearRoomTestState();
+  TestLogic.stop();
+  blurInputElement();
   resetRoomState();
 }
 
 export function connectToRoom(roomId: string): void {
   intentionalClose = true;
   closeCurrentSocket(1000, "Reconnecting");
+  clearRoomTestState();
   resetRoomState();
 
   const epoch = ++connectionEpoch;
@@ -136,7 +170,24 @@ export function connectToRoom(roomId: string): void {
     }
 
     const msg = parsed.data;
+
+    if (msg.type === "pong") {
+      clearLowNetworkTimer();
+      const lagMs = Math.max(0, Date.now() - msg.clientTime);
+      setRoomLowNetwork(lagMs > LOW_NETWORK_PING_THRESHOLD_MS);
+    } else if (msg.type === "race-countdown") {
+      setRoomRaceActive(true);
+    } else if (msg.type === "countdown-aborted") {
+      clearRoomTestState();
+      TestLogic.stop();
+      blurInputElement();
+    }
+
     handleRoomServerMessage(msg);
+
+    if (msg.type === "race-started") {
+      sendTrackedPing();
+    }
 
     if (msg.type === "error") {
       if (isFatalRoomError(msg.code)) {
@@ -152,7 +203,7 @@ export function connectToRoom(roomId: string): void {
       sendRoomWsMessage({ type: "join-room", roomId });
       clearPingTimer();
       pingTimer = setInterval(() => {
-        sendRoomWsMessage({ type: "ping", clientTime: Date.now() });
+        sendTrackedPing();
       }, CLIENT_PING_INTERVAL_MS);
     }
   });
@@ -164,6 +215,18 @@ export function connectToRoom(roomId: string): void {
       activeSocket = null;
     }
     if (!intentionalClose) {
+      const roomSnapshot = getRoomState().room;
+      const inRace =
+        roomSnapshot?.state === "countdown" ||
+        roomSnapshot?.state === "competing";
+      if (inRace) {
+        setRoomRaceActive(false);
+        TestLogic.stop();
+        blurInputElement();
+        showErrorNotification("Connection lost — forfeited round", {
+          important: true,
+        });
+      }
       handleRoomSocketClosed(event.code, event.reason);
     }
   });

@@ -3,6 +3,7 @@ import { createMemo, createRoot, createSignal } from "solid-js";
 
 import { getRouter } from "../router/instance";
 import type { PageName } from "../router/routes";
+import { canStartRoomRaceInput } from "./room";
 
 function getMatches(): RegisteredRouter["state"]["matches"] {
   return getRouter()?.state.matches ?? [];
@@ -74,5 +75,9 @@ export function isLeavingPage(): boolean {
  * place (eg. signing in) doesn't stop it.
  */
 export function canStartTest(): boolean {
-  return getRoutePage() === "test" && !isLeavingPage();
+  if (isLeavingPage()) return false;
+  const page = getRoutePage();
+  if (page === "test") return true;
+  if (page === "room") return canStartRoomRaceInput();
+  return false;
 }
