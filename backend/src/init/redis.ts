@@ -82,13 +82,14 @@ export type RedisConnectionWithCustomMethods = Redis & {
     participantsKey: string,
     orderKey: string,
     activeRoomKey: string,
+    submissionsKey: string,
     roomId: string,
     uid: string,
     connectionId: string,
     nowMs: string,
     emptyRoomTtlSeconds: string,
     activeRoomTtlSeconds: string,
-  ) => Promise<[number, string, number, string, number]>;
+  ) => Promise<[number, string, number, string, number, number, number]>;
   roomUpdateConfig: (
     keyCount: number,
     metaKey: string,
@@ -109,6 +110,43 @@ export type RedisConnectionWithCustomMethods = Redis & {
     nowMs: string,
     activeRoomTtlSeconds: string,
   ) => Promise<[number, string, number]>;
+  roomStartCountdown: (
+    keyCount: number,
+    metaKey: string,
+    participantsKey: string,
+    orderKey: string,
+    submissionsKey: string,
+    uid: string,
+    roundId: string,
+    roundSeed: string,
+    nowMs: string,
+    countdownMs: string,
+    submitGraceMs: string,
+    maxWordsRoundSeconds: string,
+    activeRoomTtlSeconds: string,
+  ) => Promise<
+    [number, string, number, string?, string?, string?, string?, string?]
+  >;
+  roomTransitionCompeting: (
+    keyCount: number,
+    metaKey: string,
+    participantsKey: string,
+    orderKey: string,
+    expectedRoundId: string,
+    nowMs: string,
+    activeRoomTtlSeconds: string,
+  ) => Promise<[number, string]>;
+  roomAbortCountdown: (
+    keyCount: number,
+    metaKey: string,
+    participantsKey: string,
+    orderKey: string,
+    submissionsKey: string,
+    expectedRoundId: string,
+    nowMs: string,
+    emptyRoomTtlSeconds: string,
+    activeRoomTtlSeconds: string,
+  ) => Promise<[number, string, number, string, number]>;
 };
 
 let connection: IORedis.Redis;

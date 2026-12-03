@@ -38,6 +38,10 @@ export function roomOrderKey(roomId: string): string {
   return `room:${roomId}:order`;
 }
 
+export function roomSubmissionsKey(roomId: string): string {
+  return `room:${roomId}:submissions`;
+}
+
 export function roomCodeKey(code: string): string {
   return `roomcode:${code.trim().toUpperCase()}`;
 }
@@ -269,6 +273,8 @@ export type LeaveRoomResult = {
   hostChanged: boolean;
   newHostUid: string | null;
   remaining: number;
+  countdownAborted: boolean;
+  markedDnf: boolean;
 };
 
 export async function getRoomSnapshot(
@@ -404,20 +410,28 @@ export async function leaveRoom(options: {
     activeRoomTtlSeconds,
   } = options;
 
-  const [ok, reason, hostChangedRaw, newHostRaw, remainingRaw] =
-    await connection.roomLeave(
-      4,
-      roomMetaKey(roomId),
-      roomParticipantsKey(roomId),
-      roomOrderKey(roomId),
-      userActiveRoomKey(uid),
-      roomId,
-      uid,
-      connectionId,
-      String(Date.now()),
-      String(emptyRoomTtlSeconds),
-      String(activeRoomTtlSeconds),
-    );
+  const [
+    ok,
+    reason,
+    hostChangedRaw,
+    newHostRaw,
+    remainingRaw,
+    countdownAbortedRaw,
+    markedDnfRaw,
+  ] = await connection.roomLeave(
+    5,
+    roomMetaKey(roomId),
+    roomParticipantsKey(roomId),
+    roomOrderKey(roomId),
+    userActiveRoomKey(uid),
+    roomSubmissionsKey(roomId),
+    roomId,
+    uid,
+    connectionId,
+    String(Date.now()),
+    String(emptyRoomTtlSeconds),
+    String(activeRoomTtlSeconds),
+  );
 
   return {
     left: ok === 1,
@@ -426,6 +440,8 @@ export async function leaveRoom(options: {
     newHostUid:
       newHostRaw !== undefined && newHostRaw !== "" ? newHostRaw : null,
     remaining: remainingRaw ?? 0,
+    countdownAborted: countdownAbortedRaw === 1,
+    markedDnf: markedDnfRaw === 1,
   };
 }
 
@@ -556,4 +572,177 @@ export async function setParticipantReady(options: {
   }
 
   throw new MonkeyError(500, `Failed to update ready state: ${reason}`);
+}
+
+export function computeRoundDurationMs(
+  config: RoomConfig,
+  maxWordsRoundSeconds: number,
+): number {
+  if (config.mode === "time") {
+    return parseInt(config.mode2, 10) * 1000;
+  }
+  if (config.mode === "custom" && config.customText?.limit.mode === "time") {
+    return config.customText.limit.value * 1000;
+  }
+  return maxWordsRoundSeconds * 1000;
+}
+
+export type StartCountdownResult =
+  | {
+      ok: true;
+      roundId: string;
+      roundSeed: string;
+      quoteId?: string;
+      config: RoomConfig;
+      roundStartTime: number;
+      endTime: number;
+      durationMs: number;
+      starterCount: number;
+    }
+  | {
+      ok: false;
+      code:
+        | "ROOM_NOT_FOUND"
+        | "INVALID_STATE"
+        | "FORBIDDEN"
+        | "NOT_HOST"
+        | "NOT_ENOUGH_PLAYERS"
+        | "PLAYERS_NOT_READY";
+    };
+
+export async function startCountdown(options: {
+  roomId: string;
+  uid: string;
+  countdownMs: number;
+  submitGraceMs: number;
+  maxWordsRoundSeconds: number;
+  activeRoomTtlSeconds: number;
+}): Promise<StartCountdownResult> {
+  const connection = requireRedis();
+
+  const now = Date.now();
+  const roundId = uuidv4();
+  const roundSeed = crypto.randomBytes(16).toString("hex");
+
+  const [
+    ok,
+    reason,
+    starterCountRaw,
+    lockedConfigJson,
+    lockedQuoteId,
+    lockedStartStr,
+    lockedEndStr,
+    lockedDurationStr,
+  ] = await connection.roomStartCountdown(
+    4,
+    roomMetaKey(options.roomId),
+    roomParticipantsKey(options.roomId),
+    roomOrderKey(options.roomId),
+    roomSubmissionsKey(options.roomId),
+    options.uid,
+    roundId,
+    roundSeed,
+    String(now),
+    String(options.countdownMs),
+    String(options.submitGraceMs),
+    String(options.maxWordsRoundSeconds),
+    String(options.activeRoomTtlSeconds),
+  );
+
+  if (ok === 1) {
+    const config = parseJsonWithSchema(
+      lockedConfigJson ?? "{}",
+      RoomConfigSchema,
+    );
+    const quoteId = lockedQuoteId ?? "";
+    return {
+      ok: true,
+      roundId,
+      roundSeed,
+      ...(quoteId !== "" ? { quoteId } : {}),
+      config,
+      roundStartTime: Number(
+        lockedStartStr ?? String(now + options.countdownMs),
+      ),
+      endTime: Number(lockedEndStr ?? String(now + options.countdownMs)),
+      durationMs: Number(lockedDurationStr ?? "0"),
+      starterCount: starterCountRaw ?? 0,
+    };
+  }
+
+  if (
+    reason === "ROOM_NOT_FOUND" ||
+    reason === "INVALID_STATE" ||
+    reason === "NOT_HOST" ||
+    reason === "NOT_ENOUGH_PLAYERS" ||
+    reason === "PLAYERS_NOT_READY"
+  ) {
+    return { ok: false, code: reason };
+  }
+
+  if (reason === "NOT_IN_ROOM") {
+    return { ok: false, code: "FORBIDDEN" };
+  }
+
+  throw new MonkeyError(500, `Failed to start room countdown: ${reason}`);
+}
+
+export type TransitionToCompetingResult =
+  | { ok: true }
+  | { ok: false; reason: string };
+
+export async function transitionToCompeting(options: {
+  roomId: string;
+  roundId: string;
+  activeRoomTtlSeconds: number;
+}): Promise<TransitionToCompetingResult> {
+  const connection = requireRedis();
+  const [ok, reason] = await connection.roomTransitionCompeting(
+    3,
+    roomMetaKey(options.roomId),
+    roomParticipantsKey(options.roomId),
+    roomOrderKey(options.roomId),
+    options.roundId,
+    String(Date.now()),
+    String(options.activeRoomTtlSeconds),
+  );
+  return ok === 1 ? { ok: true } : { ok: false, reason };
+}
+
+export type AbortCountdownResult = {
+  aborted: boolean;
+  reason: string;
+  hostChanged: boolean;
+  newHostUid: string | null;
+  remaining: number;
+};
+
+export async function abortCountdown(options: {
+  roomId: string;
+  roundId?: string;
+  emptyRoomTtlSeconds: number;
+  activeRoomTtlSeconds: number;
+}): Promise<AbortCountdownResult> {
+  const connection = requireRedis();
+  const [ok, reason, hostChangedRaw, newHostRaw, remainingRaw] =
+    await connection.roomAbortCountdown(
+      4,
+      roomMetaKey(options.roomId),
+      roomParticipantsKey(options.roomId),
+      roomOrderKey(options.roomId),
+      roomSubmissionsKey(options.roomId),
+      options.roundId ?? "",
+      String(Date.now()),
+      String(options.emptyRoomTtlSeconds),
+      String(options.activeRoomTtlSeconds),
+    );
+
+  return {
+    aborted: ok === 1,
+    reason,
+    hostChanged: hostChangedRaw === 1,
+    newHostUid:
+      newHostRaw !== undefined && newHostRaw !== "" ? newHostRaw : null,
+    remaining: remainingRaw ?? 0,
+  };
 }
