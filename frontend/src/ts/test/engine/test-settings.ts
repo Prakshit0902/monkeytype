@@ -67,6 +67,28 @@ let lastCustomText: CustomTextSettings = copy(defaultCustomText);
 
 const [roomTestSettingsOverrides, setRoomTestSettingsOverridesSignal] =
   createSignal<Partial<TestSettings> | null>(null);
+const [roomRaceEndAtMs, setRoomRaceEndAtMsSignal] = createSignal<number | null>(
+  null,
+);
+const [roomEffectiveTimeLimit, setRoomEffectiveTimeLimitSignal] = createSignal<
+  number | null
+>(null);
+
+export function setRoomRaceEndAtMs(endAtMs: number | null): void {
+  setRoomRaceEndAtMsSignal(endAtMs);
+}
+
+export function getRoomRaceEndAtMs(): number | null {
+  return roomRaceEndAtMs();
+}
+
+export function setRoomEffectiveTimeLimit(seconds: number | null): void {
+  setRoomEffectiveTimeLimitSignal(seconds);
+}
+
+export function getRoomEffectiveTimeLimit(): number | null {
+  return roomEffectiveTimeLimit();
+}
 
 /**
  * Sets or clears transient room-locked overrides for TestSettings without
@@ -79,6 +101,10 @@ export function setRoomTestSettingsOverrides(
 ): void {
   const cloned = overrides === null ? null : structuredClone(unwrap(overrides));
   setRoomTestSettingsOverridesSignal(cloned);
+  setRoomEffectiveTimeLimitSignal(null);
+  if (cloned === null) {
+    setRoomRaceEndAtMsSignal(null);
+  }
   setTestSettings(reconcile(snapshot(lastCustomText)));
 }
 
@@ -124,12 +150,13 @@ export function getTestSettings(): Readonly<TestSettings> {
  * limited by time. Undefined for a test limited by words. 0 means no limit.
  */
 export function getTestTimeLimit(): number | undefined {
-  if (testSettings.mode === "time") return testSettings.time;
+  const roomLimit = roomEffectiveTimeLimit();
+  if (testSettings.mode === "time") return roomLimit ?? testSettings.time;
   if (
     testSettings.mode === "custom" &&
     testSettings.customText.limit.mode === "time"
   ) {
-    return testSettings.customText.limit.value;
+    return roomLimit ?? testSettings.customText.limit.value;
   }
   return undefined;
 }

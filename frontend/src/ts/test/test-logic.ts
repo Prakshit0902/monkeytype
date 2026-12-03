@@ -76,8 +76,11 @@ import * as Engine from "./engine/commands";
 import type { ResultDataCheck, ResultData } from "./engine/result-data";
 import {
   TEST_SETTINGS_KEYS,
+  getRoomRaceEndAtMs,
   getRoomTestSettingsOverrides,
   getTestSettings,
+  getTestTimeLimit,
+  setRoomEffectiveTimeLimit,
   takeTestSettings,
 } from "./engine/test-settings";
 import { changeRequiresRestart } from "../config/metadata";
@@ -134,6 +137,21 @@ let slowTimerNotificationIds: number[] = [];
 export function startTest(now: number): boolean {
   if (!canStartTest()) return false;
 
+  const roomEndAtMs = getRoomRaceEndAtMs();
+  if (
+    isRoomRaceActive() &&
+    roomEndAtMs !== null &&
+    getTestTimeLimit() !== undefined
+  ) {
+    const remainingMs = roomEndAtMs - Date.now();
+    if (remainingMs <= 0) {
+      return false;
+    }
+    setRoomEffectiveTimeLimit(Math.max(1, Math.ceil(remainingMs / 1000)));
+  } else {
+    setRoomEffectiveTimeLimit(null);
+  }
+
   if (isAuthenticated()) {
     void logAnalyticsEvent("testStarted");
   } else {
@@ -181,6 +199,7 @@ function recordIncompleteTest(): void {
 }
 
 function resetTestState(): void {
+  setRoomEffectiveTimeLimit(null);
   Engine.reset();
   resetModifierState();
   Replay.pauseReplay();

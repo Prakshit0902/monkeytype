@@ -1,6 +1,8 @@
 import { CompletedEvent } from "@monkeytype/schemas/results";
+import { QuoteLengthConfig } from "@monkeytype/schemas/configs";
 import { RoomConfig } from "@monkeytype/schemas/rooms";
 import {
+  setRoomRaceEndAtMs,
   setRoomTestSettingsOverrides,
   TestSettings,
 } from "../test/engine/test-settings";
@@ -13,7 +15,7 @@ export type RoomResultHandler = (result: CompletedEvent) => void;
 
 let roomRaceActive = false;
 let activeRoomRng: (() => number) | undefined = undefined;
-let roomResultHandler: RoomResultHandler | null = null;
+const roomResultHandlers = new Set<RoomResultHandler>();
 
 /**
  * Applies room-locked test settings transiently onto TestSettings without
@@ -61,10 +63,20 @@ export function applyRoomTestSettings(
     if (resolvedQuoteId !== undefined && Number.isFinite(resolvedQuoteId)) {
       overrides.quoteLength = [-2];
       overrides.selectedQuoteId = resolvedQuoteId;
+    } else {
+      const quoteLengthMap: Record<string, QuoteLengthConfig> = {
+        all: [0, 1, 2, 3],
+        short: [0],
+        medium: [1],
+        long: [2],
+        thicc: [3],
+      };
+      overrides.quoteLength = quoteLengthMap[roomConfig.mode2] ?? [0, 1, 2, 3];
     }
   }
 
   activeRoomRng = createSeededRng(roundSeed);
+  setRoomRaceEndAtMs(null);
   setRoomFunboxOverride([]);
   setRoomTestSettingsOverrides(overrides);
   void clearFunboxes();
@@ -92,32 +104,36 @@ export function getActiveRoomRng(): (() => number) | undefined {
 }
 
 /**
- * Registers the callback that receives CompletedEvent results during an active
+ * Registers a callback that receives CompletedEvent results during an active
  * room race instead of submitting to solo Ape/local PB endpoints.
  */
 export function onRoomResult(handler: RoomResultHandler | null): () => void {
-  roomResultHandler = handler;
+  if (handler === null) {
+    roomResultHandlers.clear();
+    return () => undefined;
+  }
+  roomResultHandlers.add(handler);
   return () => {
-    if (roomResultHandler === handler) {
-      roomResultHandler = null;
-    }
+    roomResultHandlers.delete(handler);
   };
 }
 
 /**
- * Forwards a finished race result to the registered room submission handler.
+ * Forwards a finished race result to all registered room submission handlers.
  */
 export function emitRoomResult(result: CompletedEvent): void {
-  roomResultHandler?.(result);
+  for (const handler of [...roomResultHandlers]) {
+    handler(result);
+  }
 }
 
 /**
- * Clears transient room test settings, active race state, seeded RNG, and result handler.
+ * Clears transient room test settings, active race state, seeded RNG, and result handlers.
  */
 export function clearRoomTestState(): void {
   roomRaceActive = false;
   activeRoomRng = undefined;
-  roomResultHandler = null;
+  roomResultHandlers.clear();
   resetActiveRng();
   setRoomFunboxOverride(null);
   setRoomTestSettingsOverrides(null);

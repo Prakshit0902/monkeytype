@@ -1,4 +1,7 @@
-import { getTestSettings } from "../test/engine/test-settings";
+import {
+  getTestSettings,
+  getTestTimeLimit as getEngineTestTimeLimit,
+} from "../test/engine/test-settings";
 import { createMemo, createRoot } from "solid-js";
 
 import { getConfig } from "../config/store";
@@ -25,9 +28,7 @@ function isTimeLimitedTest(): boolean {
 
 /** Seconds the test counts down from. Only meaningful when {@link isTimeLimitedTest}. */
 function getTestTimeLimit(): number {
-  return getTestSettings().mode === "custom"
-    ? getTestSettings().customText.limit.value
-    : getTestSettings().time;
+  return getEngineTestTimeLimit() ?? 0;
 }
 
 /**

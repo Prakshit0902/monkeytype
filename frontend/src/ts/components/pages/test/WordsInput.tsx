@@ -161,6 +161,8 @@ function autofocusWords(e: KeyboardEvent): void {
     ["Enter", " ", "Escape", "Tab", ...ModifierKeys].includes(e.key) ||
     e.metaKey ||
     e.ctrlKey ||
+    e.altKey ||
+    /^F\d{1,2}$/.test(e.key) ||
     isAnyPopupVisible()
   ) {
     return;
