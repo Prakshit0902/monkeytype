@@ -16,9 +16,11 @@ import {
   handleJoinRoom,
   handleLeaveRoom,
   handleSetReady,
+  handleStartRace,
   handleUpdateConfig,
 } from "./handlers/lobby";
 import { closePubSub } from "./pubsub";
+import { clearAllScheduledRoomTimers } from "./room-scheduler";
 
 export type RoomSocketContext = {
   connectionId: string;
@@ -150,6 +152,9 @@ async function dispatchAuthenticatedMessage(
     case "set-ready":
       await handleSetReady(ctx, msg.ready);
       return;
+    case "start-race":
+      await handleStartRace(ctx);
+      return;
     default:
       ctx.send({
         type: "error",
@@ -280,9 +285,14 @@ export function initWebSocketServer(
       ctx.lastSeenAt = Date.now();
     });
 
+    let messageQueue: Promise<void> = Promise.resolve();
     const runMessageHandler = (msg: ClientRoomWsMessage): void => {
-      trackOperation(
-        dispatchAuthenticatedMessage(ctx, msg).catch((err: unknown) => {
+      const previous = messageQueue;
+      const queued = (async (): Promise<void> => {
+        await previous;
+        try {
+          await dispatchAuthenticatedMessage(ctx, msg);
+        } catch (err: unknown) {
           Logger.error(
             `WS handler error (${msg.type}) for ${ctx.uid}: ${String(err)}`,
           );
@@ -293,8 +303,10 @@ export function initWebSocketServer(
               message: "Internal server error",
             });
           }
-        }),
-      );
+        }
+      })();
+      messageQueue = queued;
+      trackOperation(queued);
     };
 
     ws.on("message", (raw) => {
@@ -465,6 +477,7 @@ export function initWebSocketServer(
       await Promise.allSettled([...pendingOperations]);
     }
     if (activeRegistries.size === 0) {
+      clearAllScheduledRoomTimers();
       await closePubSub();
     }
   });
